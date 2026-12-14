@@ -1,0 +1,18 @@
+[package]
+name = "splits"
+version = "0.1.0"
+edition = "2021"
+description = "SPLITS — an 8-bit roguelike bullet-hell zombie shooter in pure std Rust"
+license = "MIT"
+
+[dependencies]
+# Cross-platform native terminal raw input, TrueColor, and alt-screen (Windows, macOS, Linux).
+crossterm = "0.28"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
