@@ -1,0 +1,471 @@
+//! Core value types, identifiers, math primitives, and deterministic RNG.
+
+use std::fmt;
+
+/// 2D floating-point vector in logical arena coordinates.
+///
+/// One logical unit equals one terminal row vertically and two terminal columns
+/// horizontally so circular bullet patterns render visually round.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    #[must_use]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[must_use]
+    pub fn scale(self, s: f32) -> Self {
+        Self::new(self.x * s, self.y * s)
+    }
+
+    #[must_use]
+    pub fn len_sq(self) -> f32 {
+        self.x * self.x + self.y * self.y
+    }
+
+    #[must_use]
+    pub fn len(self) -> f32 {
+        self.len_sq().sqrt()
+    }
+
+    #[must_use]
+    pub fn dist_sq(self, other: Self) -> f32 {
+        (self - other).len_sq()
+    }
+
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        let length = self.len();
+        if length <= 1e-6 {
+            Self::ZERO
+        } else {
+            Self::new(self.x / length, self.y / length)
+        }
+    }
+
+    #[must_use]
+    pub fn from_angle(radians: f32) -> Self {
+        Self::new(radians.cos(), radians.sin())
+    }
+
+    #[must_use]
+    pub fn angle(self) -> f32 {
+        self.y.atan2(self.x)
+    }
+}
+
+impl std::ops::Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl std::ops::Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+/// Deterministic `xorshift64*` PRNG so every simulation run and test is 100% reproducible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    /// Creates a new RNG from any seed. Zero seeds are mapped to a fixed non-zero constant
+    /// because xorshift64* has a fixed point at 0.
+    #[must_use]
+    pub const fn new(seed: u64) -> Self {
+        let non_zero = if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        };
+        Self { state: non_zero }
+    }
+
+    #[must_use]
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Returns a float uniformly distributed in `[0.0, 1.0)`.
+    #[must_use]
+    pub fn next_f32(&mut self) -> f32 {
+        let bits = (self.next_u64() >> 40) as u32;
+        (bits as f32) / ((1u32 << 24) as f32)
+    }
+
+    /// Returns a float uniformly distributed in `[min, max)`.
+    /// If `min >= max`, returns `min`.
+    #[must_use]
+    pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
+        if min >= max {
+            return min;
+        }
+        min + self.next_f32() * (max - min)
+    }
+
+    /// Returns a `usize` in `0..upper`. Returns `0` if `upper == 0`.
+    #[must_use]
+    pub fn gen_index(&mut self, upper: usize) -> usize {
+        if upper == 0 {
+            return 0;
+        }
+        (self.next_u64() as usize) % upper
+    }
+
+    /// Returns `true` with probability `chance` clamped to `[0.0, 1.0]`.
+    #[must_use]
+    pub fn chance(&mut self, chance: f32) -> bool {
+        if chance <= 0.0 {
+            return false;
+        }
+        if chance >= 1.0 {
+            return true;
+        }
+        self.next_f32() < chance
+    }
+}
+
+/// Playable survivor classes. Each class determines a default starting weapon and passive trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClassId {
+    Ranger,
+    Breacher,
+    Pyro,
+    Arcanist,
+}
+
+impl ClassId {
+    pub const ALL: [Self; 4] = [Self::Ranger, Self::Breacher, Self::Pyro, Self::Arcanist];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Ranger => "ranger",
+            Self::Breacher => "breacher",
+            Self::Pyro => "pyro",
+            Self::Arcanist => "arcanist",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "ranger" => Some(Self::Ranger),
+            "breacher" => Some(Self::Breacher),
+            "pyro" => Some(Self::Pyro),
+            "arcanist" => Some(Self::Arcanist),
+            _ => None,
+        }
+    }
+}
+
+/// Starting weapons. Locked to their matching class until Loadout Mixing challenges are cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WeaponId {
+    Carbine,
+    Scattergun,
+    CinderLance,
+    VoltCoil,
+    Sawblade,
+}
+
+impl WeaponId {
+    pub const ALL: [Self; 5] = [
+        Self::Carbine,
+        Self::Scattergun,
+        Self::CinderLance,
+        Self::VoltCoil,
+        Self::Sawblade,
+    ];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Carbine => "carbine",
+            Self::Scattergun => "scattergun",
+            Self::CinderLance => "cinder_lance",
+            Self::VoltCoil => "volt_coil",
+            Self::Sawblade => "sawblade",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "carbine" => Some(Self::Carbine),
+            "scattergun" => Some(Self::Scattergun),
+            "cinder_lance" => Some(Self::CinderLance),
+            "volt_coil" => Some(Self::VoltCoil),
+            "sawblade" => Some(Self::Sawblade),
+            _ => None,
+        }
+    }
+}
+
+/// Powerups dropped by killed zombies. Collecting them defines the player's build and synergies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PowerupKind {
+    SplitShot,
+    Pierce,
+    ChainLightning,
+    Ricochet,
+    CryoRounds,
+    Overclock,
+    OrbitalGuard,
+    VampiricPulse,
+    Medkit,
+}
+
+impl PowerupKind {
+    /// Stackable build powerups (excludes instant Medkit).
+    pub const STACKABLE: [Self; 8] = [
+        Self::SplitShot,
+        Self::Pierce,
+        Self::ChainLightning,
+        Self::Ricochet,
+        Self::CryoRounds,
+        Self::Overclock,
+        Self::OrbitalGuard,
+        Self::VampiricPulse,
+    ];
+
+    pub const ALL: [Self; 9] = [
+        Self::SplitShot,
+        Self::Pierce,
+        Self::ChainLightning,
+        Self::Ricochet,
+        Self::CryoRounds,
+        Self::Overclock,
+        Self::OrbitalGuard,
+        Self::VampiricPulse,
+        Self::Medkit,
+    ];
+
+    pub const MAX_STACK: u8 = 5;
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::SplitShot => 0,
+            Self::Pierce => 1,
+            Self::ChainLightning => 2,
+            Self::Ricochet => 3,
+            Self::CryoRounds => 4,
+            Self::Overclock => 5,
+            Self::OrbitalGuard => 6,
+            Self::VampiricPulse => 7,
+            Self::Medkit => 8,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::SplitShot => "split",
+            Self::Pierce => "pierce",
+            Self::ChainLightning => "chain",
+            Self::Ricochet => "bounce",
+            Self::CryoRounds => "frost",
+            Self::Overclock => "haste",
+            Self::OrbitalGuard => "orbit",
+            Self::VampiricPulse => "vamp",
+            Self::Medkit => "heal",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "split" => Some(Self::SplitShot),
+            "pierce" => Some(Self::Pierce),
+            "chain" => Some(Self::ChainLightning),
+            "bounce" => Some(Self::Ricochet),
+            "frost" => Some(Self::CryoRounds),
+            "haste" => Some(Self::Overclock),
+            "orbit" => Some(Self::OrbitalGuard),
+            "vamp" => Some(Self::VampiricPulse),
+            "heal" => Some(Self::Medkit),
+            _ => None,
+        }
+    }
+}
+
+/// Zombie archetypes with distinct movement and bullet-hell firing patterns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EnemyKind {
+    /// Relentless melee horde zombie.
+    Shambler,
+    /// Keeps mid-distance and fires 3-way aimed acid spreads.
+    Spitter,
+    /// Heavy zombie that bursts into an 8-way radial bullet ring on death.
+    Bloater,
+    /// Strafes while firing rotating spiral bullet streams.
+    Screamer,
+    /// High-HP elite that alternates rotating cross barrages and aimed fans; guarantees a drop.
+    NecroTurret,
+    /// Multi-phase Wave Boss (every 3 waves) with spiral curtains, ring bursts, and spawns.
+    BossMarrowKing,
+}
+
+/// Persistent challenges whose completion unlocks more starting flexibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChallengeId {
+    /// Reach Wave 3 -> Unlocks cross-equipping Carbine & Scattergun on any class.
+    FirstBlood,
+    /// Graze 25 enemy bullets in a single run -> Unlocks full loadout mixing (any class weapon on any class).
+    BulletDancer,
+    /// Pick up 12 powerups in a single run -> Unlocks Starter Powerup Slot #1.
+    Hoarder,
+    /// Defeat a Wave 3+ Boss -> Unlocks the Sawblade Launcher starting weapon for all classes.
+    Kingslayer,
+    /// Clear any wave without taking damage -> Unlocks Starter Powerup Slot #2.
+    Untouchable,
+    /// Score 50 zombie kills in a single run -> Unlocks Overdrive Mode (+50% drops, 2x score, faster waves).
+    GrimReaper,
+}
+
+impl ChallengeId {
+    pub const ALL: [Self; 6] = [
+        Self::FirstBlood,
+        Self::BulletDancer,
+        Self::Hoarder,
+        Self::Kingslayer,
+        Self::Untouchable,
+        Self::GrimReaper,
+    ];
+
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        match self {
+            Self::FirstBlood => 1 << 0,
+            Self::BulletDancer => 1 << 1,
+            Self::Hoarder => 1 << 2,
+            Self::Kingslayer => 1 << 3,
+            Self::Untouchable => 1 << 4,
+            Self::GrimReaper => 1 << 5,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::FirstBlood => "first_blood",
+            Self::BulletDancer => "bullet_dancer",
+            Self::Hoarder => "hoarder",
+            Self::Kingslayer => "kingslayer",
+            Self::Untouchable => "untouchable",
+            Self::GrimReaper => "grim_reaper",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "first_blood" => Some(Self::FirstBlood),
+            "bullet_dancer" => Some(Self::BulletDancer),
+            "hoarder" => Some(Self::Hoarder),
+            "kingslayer" => Some(Self::Kingslayer),
+            "untouchable" => Some(Self::Untouchable),
+            "grim_reaper" => Some(Self::GrimReaper),
+            _ => None,
+        }
+    }
+}
+
+/// Player's chosen run configuration before Wave 1 starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loadout {
+    pub class: ClassId,
+    pub weapon: WeaponId,
+    pub starter_powerups: Vec<PowerupKind>,
+    pub overdrive: bool,
+}
+
+impl Loadout {
+    #[must_use]
+    pub fn default_for_class(class: ClassId) -> Self {
+        Self {
+            class,
+            weapon: crate::domain::config::class_spec(class).starting_weapon,
+            starter_powerups: Vec::new(),
+            overdrive: false,
+        }
+    }
+}
+
+/// Real-time player movement and focus input for one simulation tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveInput {
+    pub move_x: f32,
+    pub move_y: f32,
+    pub focus: bool,
+}
+
+impl Default for MoveInput {
+    fn default() -> Self {
+        Self {
+            move_x: 0.0,
+            move_y: 0.0,
+            focus: false,
+        }
+    }
+}
+
+/// Domain-level error when validating a loadout against unlocked challenges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadoutError {
+    WeaponLocked { class: ClassId, weapon: WeaponId },
+    TooManyStarterPowerups { requested: usize, max_slots: usize },
+    InvalidStarterPowerup(PowerupKind),
+    OverdriveLocked,
+}
+
+impl fmt::Display for LoadoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WeaponLocked { class, weapon } => write!(
+                f,
+                "weapon '{}' is locked for class '{}' — complete challenges to unlock loadout mixing",
+                weapon.key(),
+                class.key()
+            ),
+            Self::TooManyStarterPowerups {
+                requested,
+                max_slots,
+            } => write!(
+                f,
+                "requested {requested} starter powerups, but only {max_slots} slot(s) are unlocked"
+            ),
+            Self::InvalidStarterPowerup(kind) => write!(
+                f,
+                "powerup '{}' cannot be selected as a starter powerup",
+                kind.key()
+            ),
+            Self::OverdriveLocked => {
+                write!(f, "Overdrive mode is locked — complete the Grim Reaper challenge")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoadoutError {}

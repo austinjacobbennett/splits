@@ -1,56 +1,55 @@
-# Agentic Repo Starter Kit
+# SPLITS
 
-A reusable, Rust-first, tool-agnostic repository foundation for human + AI agent engineering, built around two core focuses—**Curiosity & Integrity**—and a four-stage workflow mantra:
+An **8-bit roguelike bullet-hell zombie shooter** built in Rust (`std`-only deterministic simulation + `crossterm` native terminal frontend), playable as a standalone **Windows `.exe`** or from the terminal on Windows, macOS, and Linux.
 
-> **Try → Test → Break → Fix**
+## Play on Windows (No Rust Required)
 
-Defaults to **Rust** (and Rust-friendly companion ecosystems like TypeScript/WASM, Python + PyO3, and C/C++ FFI when a secondary language is justified).
+1. Go to the [**Releases**](https://github.com/austinjacobbennett/splits/releases) page and download **`splits.exe`**.
+2. Double-click **`splits.exe`** to launch directly in Windows Terminal / Windows Console!
+   *(Progress and challenge unlocks are saved automatically to `%APPDATA%\splits\profile.sav`.)*
 
-## What's Included
+## Build & Run from Source (Windows / macOS / Linux)
 
-```text
-.
-├── AGENTS.md                              # Single source of truth for all coding agents (Rust-first)
-├── CLAUDE.md                              # Thin pointer -> AGENTS.md
-├── GEMINI.md                              # Thin pointer -> AGENTS.md
-├── justfile                               # Standardized commands (Cargo/Rust defaults out of the box)
-├── .env.example                           # Safe local environment variable template
-├── .mcp.json.example                      # Read-first MCP server template (no hardcoded secrets)
-├── .gitignore                             # Protects .env, keys, local .mcp.json, and agent scratch files
-├── .github/
-│   ├── copilot-instructions.md            # Thin pointer -> AGENTS.md
-│   └── PULL_REQUEST_TEMPLATE.md           # PR evidence checklist (Try -> Test -> Break -> Fix)
-├── .agents/
-│   └── skills/
-│       └── feature-delivery/SKILL.md      # Open Agent Skills template for end-to-end feature delivery
-├── docs/
-│   ├── architecture.md                    # Lightweight system map and component boundaries
-│   ├── adr/                               # Architecture Decision Records (captures *why*)
-│   │   ├── README.md
-│   │   └── 0000-template.md
-│   └── playbooks/
-│       └── bug-triage.md                  # Root-cause debugging & regression playbook
-├── scripts/
-│   ├── bootstrap.sh                       # Idempotent local setup + Rust toolchain check + git hook
-│   └── pre-commit-check.sh                # Blocks staged .env/keys and high-confidence secret leaks
-└── examples/
-    └── scoped-AGENTS.md                   # Template for nested crate/package AGENTS.md overrides
-```
-
-## 5-Minute Adoption Checklist
-
-1. **Create a repo from this template** (via GitHub **Use this template** or `gh repo create --template`).
-2. **Initialize your crate/workspace:** Run `cargo init` (or create a workspace `Cargo.toml`).
-3. **Fill in [`AGENTS.md`](AGENTS.md):** Replace `<placeholder>` fields for your project, stack, and invariants; delete anything that does not apply.
-4. **Customize [`justfile`](justfile):** Ready for Rust/Cargo by default; extend recipes if you add companion packages (e.g., TypeScript/WASM or PyO3).
-5. **Run `./scripts/bootstrap.sh`:** Seeds `.env` from `.env.example` (without overwriting existing `.env`), checks your Rust toolchain, fetches Cargo dependencies if `Cargo.toml` exists, and installs the local git pre-commit secret guardrail (`scripts/pre-commit-check.sh`).
-6. **Document your baseline:** Fill in [`docs/architecture.md`](docs/architecture.md) and record your first key decision in [`docs/adr/`](docs/adr/README.md).
-7. **Keep it alive:** Whenever a PR review catches a repeat agent mistake or subtle trap, add a one-line invariant to [`AGENTS.md`](AGENTS.md) Section 8—or better yet, encode it in Clippy, a linter, or a pre-commit check.
-
-## Optional: Enable Full Pre-Commit Verification
-
-Once your `justfile` commands are configured, you can opt in to running `just check` on every commit:
+Requires a stable Rust toolchain (`https://rustup.rs`):
 
 ```bash
-PRE_COMMIT_RUN_CHECKS=1 git commit -m "feat: ..."
+cargo run --release
 ```
+
+### CLI Options
+
+```text
+splits [--save-path <PATH>] [--seed <U64>] [--help]
+```
+
+- `--save-path <PATH>`: Override where persistent challenge/unlock progress is stored.
+- `--seed <U64>`: Start runs with a deterministic RNG seed.
+
+## Core Loop
+
+- **Auto-Fire Bullet Heaven:** Move with `WASD` (or Arrow keys) while your weapon automatically targets the closest zombie. Hold `Shift + WASD` or toggle `Space` / `F` to engage **Focus-Slow**—shrinking your visible hitbox core to weave cleanly through dense zombie bullet curtains and rack up **Graze** combos.
+- **Zombie-Dropped Powerups Determine Your Powers:** Slain zombies drop glowing powerups (`SPLIT`, `PIERCE`, `CHAIN`, `BOUNCE`, `FROST`, `HASTE`, `ORBIT`, `VAMP`, `HEAL`) that stack up to Level 5 and combine into bullet-hell synergies.
+- **Classes Determine Starting Weapons:** Choose from 4 survivor classes (**Ranger**, **Breacher**, **Pyro**, **Arcanist**), each with a signature starting weapon, stat profile, and passive ability.
+- **Challenges Unlock Starting Flexibility:** Completing persistent run challenges unlocks **Loadout Mixing** (equipping any unlocked starting weapon onto any class), the **Sawblade Launcher** bonus weapon, **Starter Powerup Slots**, and **Overdrive Mode**.
+
+## Controls
+
+| Action | Keys |
+| :--- | :--- |
+| Move | `W` `A` `S` `D` or Arrow keys |
+| Focus-Slow (tight hitbox) | Hold `Shift + WASD` or toggle with `Space` / `F` |
+| Brake / Instant Stop | `X` |
+| Pause / Resume | `P` or `Esc` |
+| Menu Navigation | `W`/`S` or `↑`/`↓`, `A`/`D` or `←`/`→`, `Enter` |
+| Quit | `Q` (on menus/pause) or `Ctrl+C` |
+
+## Development & Verification
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo check --all-targets --all-features
+cargo test --all-targets
+```
+
+See [`AGENTS.md`](AGENTS.md) and [`docs/architecture.md`](docs/architecture.md) for architecture details and design decisions.

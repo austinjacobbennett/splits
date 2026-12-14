@@ -20,3 +20,5 @@ Write a short ADR when a decision:
 | ADR | Title | Status | Date |
 | :--- | :--- | :--- | :--- |
 | [`0000`](0000-template.md) | ADR Template | Template | — |
+| [`0001`](0001-pure-std-rust-tui-architecture.md) | Pure `std` Rust Architecture with ANSI 8-Bit TUI | Superseded by 0002 (TUI backend) | 2026-12-14 |
+| [`0002`](0002-crossterm-native-windows-exe.md) | Cross-Platform `crossterm` Terminal Backend for Native Windows `.exe` | Accepted | 2026-12-14 |

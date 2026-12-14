@@ -11,12 +11,12 @@
 
 ## 1. Project Overview
 
-- **Project:** `<project-name>` — `<one-sentence description of what this repo does>`
+- **Project:** `splits` — An 8-bit roguelike bullet-hell zombie shooter built in Rust for Windows, macOS, and Linux terminals.
 - **Preferred Language:** **Rust** — prefer Rust by default for new services, CLIs, libraries, core domain logic, and performance/safety-critical code.
 - **Companion Languages:** When another language is needed (e.g., web UI, data/ML workflows, or system interop), prefer languages and toolchains that pair cleanly with Rust—such as **TypeScript / WebAssembly** (`wasm-bindgen`, Tauri, web clients paired with Rust backends), **Python via PyO3 / `maturin`**, **C/C++ FFI** (`cxx`/`cbindgen`), or thin POSIX shell glue. Avoid introducing unrelated runtimes when Rust (or a Rust-backed bridge) fits.
-- **Primary Stack:** `Rust (preferred default) — <e.g., Tokio, Axum, SQLx, TypeScript+WASM, PyO3>`
-- **Package Manager / Runtime:** `Cargo / rustup (stable) — <plus companion toolchains if applicable>`
-- **Primary Entry Points:** `<e.g., src/main.rs, src/lib.rs, crates/<name>/src/lib.rs>`
+- **Primary Stack:** `Rust (std-only deterministic domain + crossterm cross-platform 8-bit TrueColor TUI)`
+- **Package Manager / Runtime:** `Cargo / rustup (stable)`
+- **Primary Entry Points:** `src/main.rs, src/lib.rs`
 
 ### Repository Map
 
@@ -30,8 +30,8 @@
 │   ├── adr/                    # Architecture Decision Records (*why* choices exist)
 │   └── playbooks/              # Operational and debugging playbooks
 ├── scripts/                    # Bootstrap and deterministic pre-commit checks
-├── <src/ or crates/>           # Core Rust application / workspace crates
-└── <tests/>                    # Integration and end-to-end tests
+├── src/                        # Core domain simulation (src/domain/) and 8-bit TUI (src/tui/)
+└── tests/                      # End-to-end gameplay and progression integration tests
 ```
 
 ## 2. Commands
@@ -113,9 +113,12 @@ Operate through four explicit stages, looping until the solution holds up cleanl
 ## 8. Domain Invariants & Known Gotchas
 
 <!-- Whenever a review catches a repeat mistake or non-obvious trap, add a crisp one-line rule here (or encode it in a linter). -->
-- `<e.g., All timestamps are stored and serialized in UTC ISO-8601 format.>`
-- `<e.g., Feature flags must default to false and be safe when the flag service is unreachable.>`
-- `<e.g., Local integration tests require Docker / a running Postgres instance via "docker compose up -d".>`
+- Minimal dependencies: `src/domain/` stays 100% `std`-only; `crossterm` is restricted to `src/tui/terminal.rs` for native Windows/macOS/Linux support.
+- `#![forbid(unsafe_code)]` and Clippy `unwrap_used`/`expect_used` are enforced crate-wide; never bypass them in production code.
+- `src/domain/` must remain 100% deterministic with zero terminal I/O or wall-clock dependencies; all randomness flows through `Rng`.
+- `Profile::validate_loadout` is the single authority for class/weapon/powerup unlock legality; UI menus must never bypass it.
+- Terminal raw mode must always be managed via `TerminalGuard` so raw mode, cursor visibility, and alt-screen are restored on exit or panic.
+- Menu screens must ignore `KeyAction::Release` so Windows Console never double-triggers menu navigation.
 
 ## 9. Additional Context & Scoped Rules
 
