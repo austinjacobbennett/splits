@@ -20,6 +20,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux graphics/audio headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxi-dev libgl1-mesa-dev libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -37,8 +40,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build release splits.exe
+      - name: Build release splits.exe (with embedded 8-bit icon & PE metadata)
         run: cargo build --release
+      - name: Azure Login (optional code signing)
+        if: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign splits.exe with Azure Trusted Signing (optional)
+        if: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.7
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: target/release
+          files-folder-filter: splits.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
       - name: Upload splits.exe artifact
         uses: actions/upload-artifact@v4
         with:
@@ -51,9 +73,9 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           if (gh release view $tag 2>$null) {
-            gh release upload $tag target/release/splits.exe --clobber
+            gh release upload $tag target/release/splits.exe assets/splits.ico --clobber
           } else {
-            gh release create $tag target/release/splits.exe `
-              --title "SPLITS $tag (Windows .exe)" `
-              --notes "Download **splits.exe** and double-click to play SPLITS (8-bit roguelike bullet-hell zombie shooter) in Windows Console / Windows Terminal. No Rust installation required."
+            gh release create $tag target/release/splits.exe assets/splits.ico `
+              --title "SPLITS $tag (Windows .exe + Pre-Launch Settings)" `
+              --notes "Download **splits.exe** and double-click to open the **SPLITS Pre-Launch Settings** window (Resolution, Volume, and Graphics settings) before launching the 8-bit graphical game with chiptune audio. Features a custom 8-bit pixel-art icon embedded directly into the executable."
           }

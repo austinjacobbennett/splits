@@ -596,3 +596,67 @@ fn chain_lightning_cryo_and_vampiric_pulse_work_as_designed() {
     assert_eq!(state.player.hp, 3);
     assert!(state.enemy_bullets.is_empty());
 }
+
+#[test]
+fn launcher_settings_persist_clamp_and_compute_audio_gains_cleanly() {
+    use splits::domain::settings::{GameSettings, ParticleDensity, Resolution};
+
+    let path = unique_temp_path("settings.cfg");
+    let custom = GameSettings {
+        resolution: Resolution::R1920x1080,
+        fullscreen: true,
+        vsync: false,
+        master_volume: 50,
+        sfx_volume: 80,
+        music_volume: 40,
+        muted: false,
+        crt_scanlines: false,
+        bullet_glow: true,
+        screen_shake: false,
+        hit_flash: true,
+        particle_density: ParticleDensity::Low,
+    };
+
+    assert!((custom.effective_sfx_gain() - 0.40).abs() < 1e-4);
+    assert!((custom.effective_music_gain() - 0.20).abs() < 1e-4);
+
+    assert!(custom.save(&path).is_ok());
+    let loaded = GameSettings::load_or_default(&path);
+    assert_eq!(loaded.ok(), Some(custom.clone()));
+    let _ = fs::remove_file(&path);
+
+    let muted = GameSettings {
+        muted: true,
+        ..custom
+    };
+    assert_eq!(muted.effective_sfx_gain(), 0.0);
+    assert_eq!(muted.effective_music_gain(), 0.0);
+
+    // Out-of-range volume clamps cleanly; corrupt configs fail without panicking.
+    let clamped = GameSettings::parse("version=1\nmaster_volume=250\n");
+    assert!(clamped.is_ok());
+    if let Ok(s) = clamped {
+        assert_eq!(s.master_volume, 100);
+    }
+    assert!(GameSettings::parse("").is_err());
+    assert!(GameSettings::parse("version=99\n").is_err());
+    assert!(GameSettings::parse("version=1\nresolution=9999x9999\n").is_err());
+    assert!(GameSettings::parse("version=1\nfullscreen=maybe\n").is_err());
+}
+
+#[test]
+fn procedural_wav_encoder_and_window_icon_produce_valid_binary_assets() {
+    use splits::gui::audio::encode_wav_pcm16;
+    use splits::gui::sprites::build_window_icon;
+
+    let wav = encode_wav_pcm16(&[0.0, 0.5, -0.5, 2.0, -2.0]);
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(&wav[36..40], b"data");
+    assert_eq!(wav.len(), 44 + 5 * 2);
+
+    let icon = build_window_icon();
+    assert!(icon.small.iter().any(|&b| b != 0));
+    assert!(icon.medium.iter().any(|&b| b != 0));
+    assert!(icon.big.iter().any(|&b| b != 0));
+}

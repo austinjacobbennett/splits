@@ -1,12 +1,20 @@
-//! CLI entrypoint for SPLITS.
+//! Entrypoint for SPLITS.
+//!
+//! Double-clicking `splits.exe` (or running `splits` with no flags) opens the separate
+//! Pre-Launch Settings window (Resolution, Volume, Graphics). Clicking Launch spawns
+//! `splits --game` in the dedicated 8-bit Game window. Pass `--tui` for terminal mode.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use splits::domain::profile::Profile;
+use splits::domain::settings::GameSettings;
+use splits::gui::game_app::run_game_window;
+use splits::gui::launcher::{run_launcher_window, LauncherConfig};
 use splits::tui::app::{App, AppConfig};
 
 fn main() -> ExitCode {
@@ -19,7 +27,15 @@ fn main() -> ExitCode {
             println!("splits {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(CliAction::Run(config)) => {
+        Ok(CliAction::Launcher(cfg)) => {
+            run_launcher_window(cfg);
+            ExitCode::SUCCESS
+        }
+        Ok(CliAction::Game(cfg)) => {
+            run_game_window(cfg);
+            ExitCode::SUCCESS
+        }
+        Ok(CliAction::Tui(config)) => {
             let mut app = App::new(config);
             if let Err(err) = app.run() {
                 eprintln!("splits: {err}");
@@ -37,7 +53,9 @@ fn main() -> ExitCode {
 enum CliAction {
     Help,
     Version,
-    Run(AppConfig),
+    Launcher(LauncherConfig),
+    Game(LauncherConfig),
+    Tui(AppConfig),
 }
 
 fn parse_args<I>(mut args: I) -> Result<CliAction, String>
@@ -45,17 +63,28 @@ where
     I: Iterator<Item = String>,
 {
     let mut save_path: Option<PathBuf> = None;
+    let mut settings_path: Option<PathBuf> = None;
     let mut seed_override: Option<u64> = None;
+    let mut direct_game = false;
+    let mut tui_mode = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
+            "--game" | "--play" => direct_game = true,
+            "--tui" => tui_mode = true,
             "--save-path" => {
                 let value = args
                     .next()
                     .ok_or_else(|| "--save-path requires a file path argument".to_string())?;
                 save_path = Some(PathBuf::from(value));
+            }
+            "--settings-path" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--settings-path requires a file path argument".to_string())?;
+                settings_path = Some(PathBuf::from(value));
             }
             "--seed" => {
                 let value = args
@@ -70,26 +99,42 @@ where
         }
     }
 
-    Ok(CliAction::Run(AppConfig {
-        save_path: save_path.unwrap_or_else(Profile::default_save_path),
+    let resolved_save = save_path.unwrap_or_else(Profile::default_save_path);
+    let resolved_settings = settings_path.unwrap_or_else(GameSettings::default_settings_path);
+
+    if tui_mode {
+        return Ok(CliAction::Tui(AppConfig {
+            save_path: resolved_save,
+            seed_override,
+        }));
+    }
+
+    let cfg = LauncherConfig {
+        save_path: resolved_save,
+        settings_path: resolved_settings,
         seed_override,
-    }))
+    };
+    if direct_game {
+        Ok(CliAction::Game(cfg))
+    } else {
+        Ok(CliAction::Launcher(cfg))
+    }
 }
 
 fn print_help() {
     println!(
-        "SPLITS {} — 8-bit roguelike bullet-hell zombie shooter (pure std Rust)\n\n\
+        "SPLITS {} — 8-bit roguelike bullet-hell zombie shooter\n\n\
          USAGE:\n  splits [OPTIONS]\n\n\
+         MODES:\n  \
+           (default)               Open the Pre-Launch Settings Launcher window\n  \
+           --game, --play          Launch the 8-bit Game window directly\n  \
+           --tui                   Launch the terminal 8-bit TUI mode\n\n\
          OPTIONS:\n  \
-           --save-path <PATH>  Override profile save path\n  \
-           --seed <U64>        Use a deterministic RNG seed for runs\n  \
-           -V, --version       Print version\n  \
-           -h, --help          Print this help message\n\n\
-         CONTROLS:\n  \
-           WASD / Arrows       Move (weapons auto-aim at nearest zombie)\n  \
-           Shift+WASD / Space  Focus-Slow (tight hitbox to weave bullets)\n  \
-           X                   Instant brake\n  \
-           P / Esc             Pause",
+           --save-path <PATH>      Override profile save path\n  \
+           --settings-path <PATH>  Override launcher settings path\n  \
+           --seed <U64>            Use a deterministic RNG seed for runs\n  \
+           -V, --version           Print version\n  \
+           -h, --help              Print this help message",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -103,7 +148,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_help_version_seed_and_save_path() {
+    fn parses_modes_and_flags() {
+        assert!(matches!(
+            parse_args(to_args(&[])),
+            Ok(CliAction::Launcher(_))
+        ));
+        assert!(matches!(
+            parse_args(to_args(&["--game", "--seed", "42"])),
+            Ok(CliAction::Game(LauncherConfig {
+                seed_override: Some(42),
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse_args(to_args(&["--tui", "--save-path", "/tmp/x.sav"])),
+            Ok(CliAction::Tui(_))
+        ));
         assert!(matches!(
             parse_args(to_args(&["--help"])),
             Ok(CliAction::Help)
@@ -111,14 +171,6 @@ mod tests {
         assert!(matches!(
             parse_args(to_args(&["-V"])),
             Ok(CliAction::Version)
-        ));
-        let run = parse_args(to_args(&["--save-path", "/tmp/x.sav", "--seed", "42"]));
-        assert!(matches!(
-            run,
-            Ok(CliAction::Run(AppConfig {
-                seed_override: Some(42),
-                ..
-            }))
         ));
     }
 
@@ -128,5 +180,6 @@ mod tests {
         assert!(parse_args(to_args(&["--seed"])).is_err());
         assert!(parse_args(to_args(&["--seed", "abc"])).is_err());
         assert!(parse_args(to_args(&["--save-path"])).is_err());
+        assert!(parse_args(to_args(&["--settings-path"])).is_err());
     }
 }
