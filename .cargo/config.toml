@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# quad-snd 0.2.8 declares WebAudio host imports via bare `extern "C"` (supplied at runtime by web/mq_js_bundle.js).
+rustflags = ["-C", "link-arg=--allow-undefined"]

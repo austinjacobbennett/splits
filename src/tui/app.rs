@@ -88,6 +88,11 @@ impl App {
                 if let Some(ref mut game) = self.game {
                     let prev_unlocked = game.unlocked_this_run.len();
                     engine::step(game, FIXED_DT, move_input);
+                    if game.ledger_dirty {
+                        game.ledger_dirty = false;
+                        self.profile.drop_ledger = game.drop_ledger;
+                        let _ = self.profile.save(&self.config.save_path);
+                    }
                     if game.unlocked_this_run.len() > prev_unlocked {
                         // Persist newly unlocked challenges immediately mid-run.
                         self.profile.completed_mask |= game.known_completed_mask;
@@ -326,7 +331,12 @@ impl App {
             return;
         }
         let seed = self.config.seed_override.unwrap_or_else(generate_run_seed);
-        let game = GameState::new(self.loadout.clone(), seed, self.profile.completed_mask);
+        let game = GameState::with_ledger(
+            self.loadout.clone(),
+            seed,
+            self.profile.completed_mask,
+            self.profile.drop_ledger,
+        );
         self.game = Some(game);
         self.latch.reset();
         self.screen = Screen::Playing;
@@ -378,6 +388,7 @@ impl App {
 
     fn finalize_run(&mut self) {
         if let Some(ref mut game) = self.game {
+            self.profile.drop_ledger = game.drop_ledger;
             let newly = self.profile.record_finished_run(&game.summary);
             for ch in newly {
                 if !game.unlocked_this_run.contains(&ch) {
@@ -449,8 +460,11 @@ mod tests {
 
         // Slot 2 should now be selected without shifting into Slot 1.
         assert_eq!(app.starter_slots[0], None);
-        assert_eq!(app.starter_slots[1], Some(PowerupKind::SplitShot));
-        assert_eq!(app.loadout.starter_powerups, vec![PowerupKind::SplitShot]);
+        assert_eq!(app.starter_slots[1], Some(PowerupKind::CrimsonPower));
+        assert_eq!(
+            app.loadout.starter_powerups,
+            vec![PowerupKind::CrimsonPower]
+        );
     }
 
     #[test]

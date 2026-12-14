@@ -1,0 +1,53 @@
+name: Deploy SPLITS Web (GitHub Pages)
+
+on:
+  push:
+    branches: [main, feat/splits-windows-exe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build SPLITS WebAssembly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: Clippy check (wasm32)
+        run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
+      - name: Build release WebAssembly binary
+        run: cargo build --release --target wasm32-unknown-unknown
+      - name: Stage GitHub Pages site
+        run: |
+          mkdir -p dist
+          cp web/index.html web/mq_js_bundle.js web/favicon.ico dist/
+          cp target/wasm32-unknown-unknown/release/splits.wasm dist/splits.wasm
+          touch dist/.nojekyll
+          ls -lh dist/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

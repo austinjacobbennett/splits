@@ -1,13 +1,22 @@
 [package]
 name = "splits"
-version = "0.1.0"
+version = "0.8.0"
 edition = "2021"
-description = "SPLITS — an 8-bit roguelike bullet-hell zombie shooter in pure std Rust"
+description = "SPLITS — a 32-bit dungeon roguelike bullet-hell zombie shooter with 252 rainbow powerup cards, procedural bosses, and chiptune audio"
 license = "MIT"
+build = "build.rs"
 
 [dependencies]
-# Cross-platform native terminal raw input, TrueColor, and alt-screen (Windows, macOS, Linux).
+# Native 2D 8-bit graphics + procedural WAV audio (Windows, macOS, Linux, WebAssembly).
+macroquad = { version = "0.4", features = ["audio"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Cross-platform terminal fallback (--tui mode, native platforms only).
 crossterm = "0.28"
+
+[target.'cfg(windows)'.build-dependencies]
+# Embeds assets/splits.ico, Windows PE version metadata, and UAC manifest into splits.exe.
+winresource = "0.1"
 
 [lints.rust]
 unsafe_code = "forbid"

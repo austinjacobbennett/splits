@@ -1,49 +1,36 @@
 # SPLITS
 
-An **8-bit roguelike bullet-hell zombie shooter** built in Rust (`std`-only deterministic simulation + `crossterm` native terminal frontend), playable as a standalone **Windows `.exe`** or from the terminal on Windows, macOS, and Linux.
+An **8-bit roguelike bullet-hell zombie shooter** built in Rust (`std`-only deterministic simulation + native `macroquad` 2D pixel graphics & procedural 8-bit chiptune audio, plus optional `--tui` terminal mode).
 
-## Play on Windows (No Rust Required)
+## Play on Windows
 
-1. Go to the [**Releases**](https://github.com/austinjacobbennett/splits/releases) page and download **`splits.exe`**.
-2. Double-click **`splits.exe`** to launch directly in Windows Terminal / Windows Console!
-   *(Progress and challenge unlocks are saved automatically to `%APPDATA%\splits\profile.sav`.)*
+1. Download **`splits.exe`** from [**Releases**](https://github.com/austinjacobbennett/splits/releases).
+2. Double-click **`splits.exe`** (featuring the embedded 8-bit split-skull icon):
+   - Opens the **SPLITS Pre-Launch Settings** window first so you can configure **Resolution**, **Windowed / Fullscreen**, **VSync**, **Master / SFX / Music Volume**, and **Graphics Settings** (`CRT Scanlines`, `Bullet Glow`, `Screen Shake`, `Hit Flash`, `Particle Density`) before the game loads.
+   - Click **LAUNCH GAME** to save settings and open the dedicated 8-bit graphical game window with chiptune audio.
+   - Challenge unlocks persist to `%APPDATA%\splits\profile.sav`, launcher settings to `%APPDATA%\splits\settings.cfg`, and mid-run saves to `%APPDATA%\splits\run_slot_1.sav`..`run_slot_3.sav`.
 
-## Build & Run from Source (Windows / macOS / Linux)
+> **SmartScreen / Signing:** See [`docs/windows-signing.md`](docs/windows-signing.md) for enabling **Azure Trusted Signing** in GitHub Actions so Windows trusts `splits.exe` with zero SmartScreen prompts (or unblocking / compiling locally).
 
-Requires a stable Rust toolchain (`https://rustup.rs`):
+## Build & Run from Source
+
+Requires stable Rust (`https://rustup.rs`). On Linux, install `libxi-dev libgl1-mesa-dev libasound2-dev`.
 
 ```bash
-cargo run --release
+cargo run --release            # Opens the separate Pre-Launch Settings Launcher
+cargo run --release -- --game  # Launches directly into the 8-bit Game window
+cargo run --release -- --tui   # Launches the terminal ANSI 8-bit TUI mode
 ```
-
-### CLI Options
-
-```text
-splits [--save-path <PATH>] [--seed <U64>] [--help]
-```
-
-- `--save-path <PATH>`: Override where persistent challenge/unlock progress is stored.
-- `--seed <U64>`: Start runs with a deterministic RNG seed.
 
 ## Core Loop
 
-- **Auto-Fire Bullet Heaven:** Move with `WASD` (or Arrow keys) while your weapon automatically targets the closest zombie. Hold `Shift + WASD` or toggle `Space` / `F` to engage **Focus-Slow**—shrinking your visible hitbox core to weave cleanly through dense zombie bullet curtains and rack up **Graze** combos.
-- **Zombie-Dropped Powerups Determine Your Powers:** Slain zombies drop glowing powerups (`SPLIT`, `PIERCE`, `CHAIN`, `BOUNCE`, `FROST`, `HASTE`, `ORBIT`, `VAMP`, `HEAL`) that stack up to Level 5 and combine into bullet-hell synergies.
-- **Classes Determine Starting Weapons:** Choose from 4 survivor classes (**Ranger**, **Breacher**, **Pyro**, **Arcanist**), each with a signature starting weapon, stat profile, and passive ability.
-- **Challenges Unlock Starting Flexibility:** Completing persistent run challenges unlocks **Loadout Mixing** (equipping any unlocked starting weapon onto any class), the **Sawblade Launcher** bonus weapon, **Starter Powerup Slots**, and **Overdrive Mode**.
+- **Massive 240×160 Scrolling Worlds & Seeds:** Explore a huge 48×-larger scrolling map with 45 seed-deterministic landmarks and an 8-bit Radar Mini-Map. Type any numeric or word **World Seed** in Loadout to share or replay exact layouts.
+- **Mid-Run Save Slots (`[F5]` Quick-Save):** Save and resume up to **3 full mid-run slots** via `[F5]`, the Pause menu (`Save Slot 1/2/3`), or the Title screen's **CONTINUE / SAVES** browser.
+- **Near-Pitch-Black Dynamic Lighting & Rainbow Drops:** Start with only a soft lantern ring while torch-bearing zombies flicker in the dark. Collect **7-color ROYGBIV Rainbow Powerups** that expand light, weapon power, speed, and spread—tracked in a persistent **Master Drop Sheet (`[M]`)** where rarer drops grow stronger (`up to 2.00x`) and frequent drops weaken (`down to 0.55x`).
+- **Time-Scaled Damage & Reactive Biomes:** Player weapon/burn/orbital/hazard damage (`+40%/min`), zombie HP (`+25%/min`), and incoming zombie hit damage (`1 -> 4 HP`) all escalate over elapsed time across 4 reactive biomes (**Overgrown Graveyard**, **Flooded Catacombs**, **Ashen Bog**, and **Crystal Ossuary**).
+- **Classes & Challenge Unlocks:** **Ranger**, **Breacher**, **Pyro**, and **Arcanist** each bring a signature starting weapon and passive; completing challenges unlocks **Loadout Mixing**, the **Sawblade Launcher**, **Starter Powerup Slots #1 & #2**, and **Overdrive Mode**.
 
-## Controls
-
-| Action | Keys |
-| :--- | :--- |
-| Move | `W` `A` `S` `D` or Arrow keys |
-| Focus-Slow (tight hitbox) | Hold `Shift + WASD` or toggle with `Space` / `F` |
-| Brake / Instant Stop | `X` |
-| Pause / Resume | `P` or `Esc` |
-| Menu Navigation | `W`/`S` or `↑`/`↓`, `A`/`D` or `←`/`→`, `Enter` |
-| Quit | `Q` (on menus/pause) or `Ctrl+C` |
-
-## Development & Verification
+## Verification
 
 ```bash
 cargo fmt --all -- --check
@@ -51,5 +38,3 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo check --all-targets --all-features
 cargo test --all-targets
 ```
-
-See [`AGENTS.md`](AGENTS.md) and [`docs/architecture.md`](docs/architecture.md) for architecture details and design decisions.

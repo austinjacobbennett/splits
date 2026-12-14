@@ -2,9 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::domain::config::{
-    challenge_spec, class_spec, enemy_spec, powerup_spec, weapon_spec, ARENA_HEIGHT, ARENA_WIDTH,
-};
+use crate::domain::config::{challenge_spec, class_spec, enemy_spec, powerup_spec, weapon_spec};
 use crate::domain::profile::Profile;
 use crate::domain::state::{EnemyBulletStyle, GameState, ParticleKind};
 use crate::domain::types::{ChallengeId, ClassId, EnemyKind, Loadout, PowerupKind, Vec2, WeaponId};
@@ -836,17 +834,22 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         }
     }
 
+    let cam = state.camera_origin();
+
     // 1. Particles (behind entities).
     for p in &state.particles {
-        if let Some((sx, sy)) = world_to_screen(p.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(p.pos, cam, shake_x) {
             let (ch, col) = match p.kind {
                 ParticleKind::HitSpark => ('*', palette::BULLET_CARBINE),
                 ParticleKind::ZombieBurst => ('%', palette::ENEMY_SHAMBLER),
+                ParticleKind::BloodDrop => ('.', palette::HP_RED),
+                ParticleKind::BladeSlash => ('/', palette::HP_RED),
                 ParticleKind::GrazeSpark => ('✦', palette::PLAYER_MAIN),
                 ParticleKind::LightningArc => ('⚡', palette::BULLET_VOLT),
                 ParticleKind::FlameEmber => ('^', palette::ENEMY_BURNING),
                 ParticleKind::HealNova => ('+', palette::EMERALD),
                 ParticleKind::Shockwave => ('◎', palette::GOLD),
+                ParticleKind::SporeGlow => ('·', Color::rgb(p.rgb[0], p.rgb[1], p.rgb[2])),
             };
             canvas.set_fg(sx, sy, ch, col, true);
         }
@@ -858,7 +861,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         if pickup.lifetime < 3.5 && ((pickup.age * 10.0) as u32).is_multiple_of(2) {
             continue;
         }
-        if let Some((sx, sy)) = world_to_screen(pickup.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(pickup.pos, cam, shake_x) {
             let (glyph, col) = powerup_visual(pickup.kind);
             canvas.set_fg(sx, sy, glyph, col, true);
             if sx + 1 < ARENA_ORIGIN_X + ARENA_COLS {
@@ -874,13 +877,13 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 3. Player bullets.
     for b in &state.player_bullets {
-        if let Some((sx, sy)) = world_to_screen(b.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(b.pos, cam, shake_x) {
             let col = if b.is_spark {
                 palette::ENEMY_BURNING
             } else {
                 weapon_color(b.weapon)
             };
-            let ch = if b.weapon == WeaponId::Sawblade {
+            let ch = if b.is_blade || b.weapon == WeaponId::Sawblade {
                 if ((state.elapsed * 20.0) as u32).is_multiple_of(2) {
                     '✹'
                 } else {
@@ -895,9 +898,9 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         }
     }
 
-    // 4. Zombies & Boss.
+    // 4. Zombies & Bosses.
     for e in &state.enemies {
-        if let Some((sx, sy)) = world_to_screen(e.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(e.pos, cam, shake_x) {
             let col = if e.hit_flash > 0.0 {
                 palette::ENEMY_FLASH
             } else if e.burn_timer > 0.0 && ((state.elapsed * 12.0) as u32).is_multiple_of(2) {
@@ -908,7 +911,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
                 enemy_color(e.kind)
             };
 
-            if e.kind == EnemyKind::BossMarrowKing {
+            if e.kind.is_boss() {
                 // Multi-cell 8-bit boss sprite!
                 let lx = sx.saturating_sub(2).max(ARENA_ORIGIN_X);
                 if sy > ARENA_ORIGIN_Y {
@@ -930,13 +933,13 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 5. Orbital Guard shields.
     for orb in state.player.orbit_positions() {
-        if let Some((sx, sy)) = world_to_screen(orb, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(orb, cam, shake_x) {
             canvas.set_fg(sx, sy, '◉', palette::ORBIT_GUARD, true);
         }
     }
 
     // 6. Player survivor & Focus hitbox core.
-    if let Some((px, py)) = world_to_screen(state.player.pos, shake_x) {
+    if let Some((px, py)) = world_to_screen(state.player.pos, cam, shake_x) {
         let blink_skip =
             state.player.invuln_timer > 0.0 && ((state.elapsed * 18.0) as u32).is_multiple_of(2);
         if !blink_skip {
@@ -962,7 +965,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 7. Enemy bullets rendered ON TOP so lethal hazards are never occluded!
     for eb in &state.enemy_bullets {
-        if let Some((sx, sy)) = world_to_screen(eb.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(eb.pos, cam, shake_x) {
             let (ch, col) = match eb.style {
                 EnemyBulletStyle::Acid => ('●', palette::EBULLET_ACID),
                 EnemyBulletStyle::Bloat => ('◈', palette::EBULLET_BLOAT),
@@ -1310,9 +1313,10 @@ pub fn draw_game_over(canvas: &mut Canvas, state: &GameState, profile: &Profile)
     );
 }
 
-fn world_to_screen(pos: Vec2, shake_x: isize) -> Option<(usize, usize)> {
-    let sx = (pos.x / ARENA_WIDTH * (ARENA_COLS as f32)).floor() as isize + shake_x;
-    let sy = (pos.y / ARENA_HEIGHT * (ARENA_ROWS as f32)).floor() as isize;
+fn world_to_screen(pos: Vec2, cam: Vec2, shake_x: isize) -> Option<(usize, usize)> {
+    use crate::domain::config::{VIEWPORT_HEIGHT, VIEWPORT_WIDTH};
+    let sx = ((pos.x - cam.x) / VIEWPORT_WIDTH * (ARENA_COLS as f32)).floor() as isize + shake_x;
+    let sy = ((pos.y - cam.y) / VIEWPORT_HEIGHT * (ARENA_ROWS as f32)).floor() as isize;
     if sx < 0 || sy < 0 || sx >= ARENA_COLS as isize || sy >= ARENA_ROWS as isize {
         return None;
     }
@@ -1369,6 +1373,8 @@ fn enemy_color(kind: EnemyKind) -> Color {
         EnemyKind::Screamer => palette::ENEMY_SCREAMER,
         EnemyKind::NecroTurret => palette::ENEMY_TURRET,
         EnemyKind::BossMarrowKing => palette::ENEMY_BOSS,
+        EnemyKind::BossPyreJuggernaut => palette::ENEMY_BURNING,
+        EnemyKind::BossPlagueArchon => palette::ENEMY_BLOATER,
     }
 }
 
@@ -1380,21 +1386,44 @@ fn enemy_glyphs(kind: EnemyKind) -> (char, char) {
         EnemyKind::Screamer => ('w', 'W'),
         EnemyKind::NecroTurret => ('╬', '╬'),
         EnemyKind::BossMarrowKing => ('☠', '☠'),
+        EnemyKind::BossPyreJuggernaut => ('♨', '♨'),
+        EnemyKind::BossPlagueArchon => ('♛', '♛'),
     }
 }
 
 fn powerup_visual(kind: PowerupKind) -> (char, Color) {
-    match kind {
-        PowerupKind::SplitShot => ('⑂', palette::PLAYER_MAIN),
-        PowerupKind::Pierce => ('»', palette::BULLET_CARBINE),
-        PowerupKind::ChainLightning => ('⚡', palette::BULLET_VOLT),
-        PowerupKind::Ricochet => ('↺', palette::BULLET_SAWBLADE),
-        PowerupKind::CryoRounds => ('❄', palette::ENEMY_CHILLED),
-        PowerupKind::Overclock => ('»', palette::BULLET_SCATTER),
-        PowerupKind::OrbitalGuard => ('◉', palette::ORBIT_GUARD),
-        PowerupKind::VampiricPulse => ('♥', palette::HP_RED),
-        PowerupKind::Medkit => ('+', palette::EMERALD),
-    }
+    let rgb = kind.rgb();
+    let col = Color::rgb(rgb[0], rgb[1], rgb[2]);
+    let ch = match kind {
+        PowerupKind::CrimsonPower => '♦',
+        PowerupKind::SolarSplit => '⑂',
+        PowerupKind::ArcHaste => '⚡',
+        PowerupKind::VenomPierce => '»',
+        PowerupKind::GlacialBounce => '❄',
+        PowerupKind::AstralOrbit => '◉',
+        PowerupKind::VoidSiphon => '♥',
+        PowerupKind::PrismMedkit => '+',
+        PowerupKind::BloodScythe => '⚔',
+        PowerupKind::SawVolley => '⚙',
+        PowerupKind::HellfireNapalm => '▲',
+        PowerupKind::EmberNova => '✸',
+        PowerupKind::SolarCrown => '☀',
+        PowerupKind::Dawnbreaker => '★',
+        PowerupKind::SeekerSwarm => '➤',
+        PowerupKind::TargetLock => '⌖',
+        PowerupKind::EchoDrones => '◈',
+        PowerupKind::PhantomStride => '»',
+        PowerupKind::BlinkDash => '↯',
+        PowerupKind::SlipstreamWake => '≈',
+        PowerupKind::HollowPoint => '●',
+        PowerupKind::GatlingBarrel => '≡',
+        PowerupKind::BuckshotChoke => '❖',
+        PowerupKind::RailSlug => '━',
+        PowerupKind::VitalityHeart => '♥',
+        PowerupKind::AegisBastion => '⛨',
+        PowerupKind::IronCarapace => '⛉',
+    };
+    (ch, col)
 }
 
 fn draw_wrapped(
