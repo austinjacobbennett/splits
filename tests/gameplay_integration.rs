@@ -1245,17 +1245,22 @@ fn blood_blades_and_fire_pools_slice_burn_and_emit_dynamic_light() {
 fn exponential_waves_easy_start_and_three_progressive_boss_types() {
     use splits::domain::config::{boss_for_wave, wave_hp_multiplier, wave_spawn_count};
 
-    // Wave 1 starts very easy with lots of weak zombies (0.68x HP, 22 Shamblers, no boss).
+    // Wave 1 starts with tougher early zombies (>= 1.0x HP, >= 20 Shamblers) and no early bosses!
     assert!(wave_spawn_count(1, false) >= 20);
-    assert!(wave_hp_multiplier(1) < 0.75);
+    assert!(wave_hp_multiplier(1) >= 1.0);
     assert_eq!(boss_for_wave(1), None);
     assert_eq!(boss_for_wave(2), None);
+    assert_eq!(boss_for_wave(3), None);
 
-    // Progressive boss introduction across Waves 3, 5, 7.
-    assert_eq!(boss_for_wave(3), Some(EnemyKind::BossMarrowKing));
-    assert_eq!(boss_for_wave(5), Some(EnemyKind::BossPyreJuggernaut));
-    assert_eq!(boss_for_wave(7), Some(EnemyKind::BossPlagueArchon));
-    assert!(boss_for_wave(8).is_some());
+    // Fewer bosses in early rounds: progressive boss introduction across Waves 4, 7, 10, 12+.
+    assert_eq!(boss_for_wave(4), Some(EnemyKind::BossMarrowKing));
+    assert_eq!(boss_for_wave(5), None);
+    assert_eq!(boss_for_wave(6), None);
+    assert_eq!(boss_for_wave(7), Some(EnemyKind::BossPyreJuggernaut));
+    assert_eq!(boss_for_wave(8), None);
+    assert_eq!(boss_for_wave(9), None);
+    assert_eq!(boss_for_wave(10), Some(EnemyKind::BossPlagueArchon));
+    assert!(boss_for_wave(12).is_some());
 
     // Exponential escalation of wave spawn counts and HP!
     assert!(wave_spawn_count(6, false) > wave_spawn_count(3, false) * 2);
@@ -1576,18 +1581,19 @@ fn high_score_early_hit_multiplier_timer_and_reset_on_hit_behave_accurately() {
 }
 
 #[test]
-fn rainbow_catalog_has_210_unique_powerups_30_per_color() {
+fn rainbow_catalog_has_252_unique_powerups_36_per_color_including_42_defense_cards() {
     use splits::domain::catalog::{
         catalog_powerup, roll_catalog_powerup_for_color, CATALOG_COUNT, POWERUPS_PER_COLOR,
     };
     use splits::domain::types::{RainbowColor, Rng};
     use std::collections::HashSet;
 
-    assert_eq!(CATALOG_COUNT, 210);
-    assert_eq!(POWERUPS_PER_COLOR, 30);
+    assert_eq!(CATALOG_COUNT, 252);
+    assert_eq!(POWERUPS_PER_COLOR, 36);
 
     let mut names = HashSet::new();
     let mut color_counts = [0usize; 7];
+    let mut defense_per_color = [0usize; 7];
     for id in 0..(CATALOG_COUNT as u16) {
         let cp = catalog_powerup(id);
         assert_eq!(cp.id, id);
@@ -1600,12 +1606,25 @@ fn rainbow_catalog_has_210_unique_powerups_30_per_color() {
             cp.name
         );
         color_counts[cp.color.index()] += 1;
+        if cp.archetype.is_defense()
+            || cp.mods.bonus_max_hp > 0
+            || cp.mods.bonus_max_shield > 0
+            || cp.mods.shield_regen_rate > 0.0
+            || cp.mods.hp_regen_rate > 0.0
+        {
+            defense_per_color[cp.color.index()] += 1;
+        }
     }
-    assert_eq!(names.len(), 210);
+    assert_eq!(names.len(), 252);
     for (idx, &cnt) in color_counts.iter().enumerate() {
         assert_eq!(
-            cnt, 30,
-            "color index {idx} must have exactly 30 distinct powerups"
+            cnt, 36,
+            "color index {idx} must have exactly 36 distinct powerups"
+        );
+        assert!(
+            defense_per_color[idx] >= 6,
+            "color index {idx} must include at least 6 Health/Shield cards (got {})",
+            defense_per_color[idx]
         );
     }
 
@@ -1613,14 +1632,14 @@ fn rainbow_catalog_has_210_unique_powerups_30_per_color() {
     let mut rng = Rng::new(777);
     for &color in &RainbowColor::ALL {
         let mut seen = HashSet::new();
-        for _ in 0..80 {
+        for _ in 0..100 {
             let rolled = roll_catalog_powerup_for_color(&mut rng, color);
             assert_eq!(rolled.color, color);
             seen.insert(rolled.id);
         }
         assert!(
-            seen.len() >= 15,
-            "rolling {color:?} should sample richly across its 30 cards"
+            seen.len() >= 18,
+            "rolling {color:?} should sample richly across its 36 cards"
         );
     }
 }
@@ -1829,5 +1848,179 @@ fn dungeon_obstacles_block_movement_and_enemy_bullets_and_ricochet_player_shots(
     assert!(
         state.player_bullets[0].vel.x < 0.0,
         "bouncing player bullet must reflect off solid stone obstacle"
+    );
+}
+
+#[test]
+fn health_and_shield_upgrades_regen_and_early_boss_throttling_work() {
+    use splits::domain::save_slot::{parse_run, serialize_run};
+    use splits::domain::state::EnemyBullet;
+
+    // 1. VitalityHeart raises max_hp, heals, and passively regenerates missing HP over time!
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 909, 0);
+    state.enemies.clear();
+    state.wave_spawns_remaining = 1;
+    state.spawn_timer = 999.0;
+    let base_max_hp = state.player.max_hp;
+    state
+        .player
+        .add_powerup_stack(PowerupKind::VitalityHeart, 1.0);
+    assert!(
+        state.player.max_hp >= base_max_hp + 2,
+        "VitalityHeart must raise max HP"
+    );
+    assert!(
+        state.player.hp_regen_rate > 0.0,
+        "VitalityHeart must enable passive HP regeneration"
+    );
+    state.player.hp = state.player.max_hp - 1;
+    let hp_before_regen = state.player.hp;
+    // Step enough simulation time (~15s) to regenerate 1 HP cleanly.
+    for _ in 0..950 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+        if state.player.hp > hp_before_regen {
+            break;
+        }
+    }
+    assert!(
+        state.player.hp > hp_before_regen,
+        "passive HP regeneration must restore missing HP over time"
+    );
+
+    // 2. AegisBastion raises max_shield cap (>3), grants shields, and auto-recharges broken shield!
+    let base_max_shd = state.player.max_shield;
+    state
+        .player
+        .add_powerup_stack(PowerupKind::AegisBastion, 1.0);
+    assert!(
+        state.player.max_shield > base_max_shd,
+        "AegisBastion must raise max shield capacity"
+    );
+    assert!(
+        state.player.shield >= 2,
+        "AegisBastion must grant active energy shields"
+    );
+    assert!(
+        state.player.shield_regen_rate > 0.0,
+        "AegisBastion must enable auto-recharging energy shield"
+    );
+    state.player.shield = 0;
+    for _ in 0..600 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+        if state.player.shield > 0 {
+            break;
+        }
+    }
+    assert!(
+        state.player.shield >= 1,
+        "energy shield must auto-recharge after breaking"
+    );
+
+    // 3. IronCarapace grants extended i-frames and clears nearby enemy bullets on shield break!
+    state
+        .player
+        .add_powerup_stack(PowerupKind::IronCarapace, 1.0);
+    assert!(state.player.bonus_invuln_secs > 0.0);
+    state.player.shield = 1;
+    state.player.invuln_timer = 0.0;
+    let p = state.player.pos;
+    // Place one colliding bullet and one nearby bullet within the 7.5m IronCarapace shockwave!
+    state.enemy_bullets.clear();
+    state.enemy_bullets.push(EnemyBullet {
+        pos: p,
+        vel: Vec2::ZERO,
+        radius: 0.4,
+        lifetime: 3.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    state.enemy_bullets.push(EnemyBullet {
+        pos: p + Vec2::new(4.5, 0.0),
+        vel: Vec2::ZERO,
+        radius: 0.4,
+        lifetime: 3.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    engine::step(&mut state, FIXED_DT, MoveInput::default());
+    assert_eq!(state.player.shield, 0, "shield must absorb incoming hit");
+    assert!(
+        state.enemy_bullets.is_empty(),
+        "IronCarapace shield break must clear nearby hostile bullets"
+    );
+    assert!(
+        state.player.invuln_timer > 0.9,
+        "IronCarapace must grant extended post-hit invulnerability"
+    );
+
+    // 4. Save/load roundtrips dynamic defense fields cleanly!
+    let snap = serialize_run(&state);
+    let loaded = match parse_run(&snap) {
+        Ok(s) => s,
+        Err(err) => panic!("failed to parse saved run with defense stats: {err}"),
+    };
+    assert_eq!(loaded.player.max_shield, state.player.max_shield);
+    assert!((loaded.player.shield_regen_rate - state.player.shield_regen_rate).abs() < 0.001);
+    assert!((loaded.player.hp_regen_rate - state.player.hp_regen_rate).abs() < 0.001);
+    assert!((loaded.player.bonus_invuln_secs - state.player.bonus_invuln_secs).abs() < 0.001);
+
+    // 5. Wave 1 Shambler is tougher to kill earlier (>= 40 HP)!
+    let mut wave1 = GameState::new(Loadout::default_for_class(ClassId::Ranger), 111, 0);
+    wave1.enemies.clear();
+    let wp = wave1.player.pos;
+    spawn_enemy(
+        &mut wave1,
+        EnemyKind::Shambler,
+        Some(wp + Vec2::new(8.0, 0.0)),
+    );
+    assert!(
+        wave1.enemies[0].max_hp >= 40.0,
+        "Wave 1 Shambler should be harder to kill earlier (got {:.1} HP)",
+        wave1.enemies[0].max_hp
+    );
+
+    // 6. Early-round boss (Wave 4) shoots far less often than a late-round boss (Wave 10)!
+    let mut early_boss = GameState::new(Loadout::default_for_class(ClassId::Ranger), 222, 0);
+    early_boss.wave = 4;
+    early_boss.wave_spawns_remaining = 0;
+    early_boss.enemies.clear();
+    let ep = early_boss.player.pos;
+    spawn_enemy(
+        &mut early_boss,
+        EnemyKind::BossMarrowKing,
+        Some(ep + Vec2::new(10.0, 0.0)),
+    );
+    early_boss.enemies[0].fire_timer = 0.05;
+
+    let mut late_boss = GameState::new(Loadout::default_for_class(ClassId::Ranger), 222, 0);
+    late_boss.wave = 10;
+    late_boss.wave_spawns_remaining = 0;
+    late_boss.enemies.clear();
+    let lp = late_boss.player.pos;
+    spawn_enemy(
+        &mut late_boss,
+        EnemyKind::BossMarrowKing,
+        Some(lp + Vec2::new(10.0, 0.0)),
+    );
+    late_boss.enemies[0].fire_timer = 0.05;
+
+    let mut early_shots = 0usize;
+    let mut late_shots = 0usize;
+    for _ in 0..360 {
+        // Keep player invulnerable & count newly fired enemy bullets.
+        early_boss.player.invuln_timer = 1.0;
+        late_boss.player.invuln_timer = 1.0;
+        let eb_before = early_boss.enemy_bullets.len();
+        let lb_before = late_boss.enemy_bullets.len();
+        engine::step(&mut early_boss, FIXED_DT, MoveInput::default());
+        engine::step(&mut late_boss, FIXED_DT, MoveInput::default());
+        early_shots += early_boss.enemy_bullets.len().saturating_sub(eb_before);
+        late_shots += late_boss.enemy_bullets.len().saturating_sub(lb_before);
+        early_boss.enemy_bullets.clear();
+        late_boss.enemy_bullets.clear();
+    }
+    assert!(
+        late_shots > early_shots * 2,
+        "early-round boss (wave 4: {early_shots} shots) must shoot far less often than late-round boss (wave 10: {late_shots} shots)"
     );
 }

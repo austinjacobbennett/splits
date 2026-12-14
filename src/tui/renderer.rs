@@ -1419,6 +1419,9 @@ fn powerup_visual(kind: PowerupKind) -> (char, Color) {
         PowerupKind::GatlingBarrel => '≡',
         PowerupKind::BuckshotChoke => '❖',
         PowerupKind::RailSlug => '━',
+        PowerupKind::VitalityHeart => '♥',
+        PowerupKind::AegisBastion => '⛨',
+        PowerupKind::IronCarapace => '⛉',
     };
     (ch, col)
 }

@@ -461,10 +461,16 @@ pub enum PowerupKind {
     BuckshotChoke,
     /// FIREARM: Hyper-Velocity Rail Slug fires piercing hypersonic rail bolts lighting up the dark.
     RailSlug,
+    /// HEALTH: Vitality Heart grants +2 Max HP, instant heal, and steady passive HP regeneration.
+    VitalityHeart,
+    /// SHIELD: Aegis Bastion raises max shield cap (+2), grants +2 shields, and auto-recharges shield!
+    AegisBastion,
+    /// ARMOR: Iron Carapace grants +1 Max HP, +1 Shield, longer i-frames & shield-break blast!
+    IronCarapace,
 }
 
 impl PowerupKind {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 27;
 
     /// The 7 core rainbow spectrum powerups (ROYGBIV).
     pub const STACKABLE: [Self; 7] = [
@@ -478,7 +484,7 @@ impl PowerupKind {
     ];
 
     /// All powerups eligible for starter loadout slots (excludes medkit & very rare light relics).
-    pub const STARTER_ELIGIBLE: [Self; 21] = [
+    pub const STARTER_ELIGIBLE: [Self; 24] = [
         Self::CrimsonPower,
         Self::SolarSplit,
         Self::ArcHaste,
@@ -500,9 +506,12 @@ impl PowerupKind {
         Self::GatlingBarrel,
         Self::BuckshotChoke,
         Self::RailSlug,
+        Self::VitalityHeart,
+        Self::AegisBastion,
+        Self::IronCarapace,
     ];
 
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 27] = [
         Self::CrimsonPower,
         Self::SolarSplit,
         Self::ArcHaste,
@@ -527,6 +536,9 @@ impl PowerupKind {
         Self::GatlingBarrel,
         Self::BuckshotChoke,
         Self::RailSlug,
+        Self::VitalityHeart,
+        Self::AegisBastion,
+        Self::IronCarapace,
     ];
 
     pub const MAX_STACK: u8 = 5;
@@ -558,6 +570,9 @@ impl PowerupKind {
             Self::GatlingBarrel => 21,
             Self::BuckshotChoke => 22,
             Self::RailSlug => 23,
+            Self::VitalityHeart => 24,
+            Self::AegisBastion => 25,
+            Self::IronCarapace => 26,
         }
     }
 
@@ -604,6 +619,14 @@ impl PowerupKind {
     }
 
     #[must_use]
+    pub const fn is_defense(self) -> bool {
+        matches!(
+            self,
+            Self::VitalityHeart | Self::AegisBastion | Self::IronCarapace
+        )
+    }
+
+    #[must_use]
     pub const fn is_starter_eligible(self) -> bool {
         !matches!(
             self,
@@ -619,16 +642,18 @@ impl PowerupKind {
             | Self::SawVolley
             | Self::HellfireNapalm
             | Self::SlipstreamWake
-            | Self::BuckshotChoke => Some(RainbowColor::Orange),
+            | Self::BuckshotChoke
+            | Self::IronCarapace => Some(RainbowColor::Orange),
             Self::ArcHaste | Self::EmberNova | Self::SolarCrown | Self::GatlingBarrel => {
                 Some(RainbowColor::Yellow)
             }
-            Self::VenomPierce | Self::TargetLock => Some(RainbowColor::Green),
+            Self::VenomPierce | Self::TargetLock | Self::VitalityHeart => Some(RainbowColor::Green),
             Self::GlacialBounce
             | Self::SeekerSwarm
             | Self::EchoDrones
             | Self::PhantomStride
-            | Self::RailSlug => Some(RainbowColor::Blue),
+            | Self::RailSlug
+            | Self::AegisBastion => Some(RainbowColor::Blue),
             Self::AstralOrbit => Some(RainbowColor::Indigo),
             Self::VoidSiphon | Self::BlinkDash => Some(RainbowColor::Violet),
             Self::PrismMedkit | Self::Dawnbreaker => None,
@@ -654,6 +679,9 @@ impl PowerupKind {
             Self::GatlingBarrel => [255, 218, 74],
             Self::BuckshotChoke => [255, 138, 62],
             Self::RailSlug => [156, 234, 255],
+            Self::VitalityHeart => [76, 246, 134],
+            Self::AegisBastion => [72, 212, 255],
+            Self::IronCarapace => [255, 186, 72],
             _ => match self.rainbow_color() {
                 Some(c) => c.rgb(),
                 None => [245, 250, 255],
@@ -688,6 +716,9 @@ impl PowerupKind {
             Self::GatlingBarrel => "gatling_barrel",
             Self::BuckshotChoke => "buckshot_choke",
             Self::RailSlug => "rail_slug",
+            Self::VitalityHeart => "vitality_heart",
+            Self::AegisBastion => "aegis_bastion",
+            Self::IronCarapace => "iron_carapace",
         }
     }
 
@@ -718,6 +749,9 @@ impl PowerupKind {
             "gatling_barrel" => Some(Self::GatlingBarrel),
             "buckshot_choke" => Some(Self::BuckshotChoke),
             "rail_slug" => Some(Self::RailSlug),
+            "vitality_heart" => Some(Self::VitalityHeart),
+            "aegis_bastion" => Some(Self::AegisBastion),
+            "iron_carapace" => Some(Self::IronCarapace),
             _ => None,
         }
     }

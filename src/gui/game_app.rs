@@ -527,7 +527,7 @@ fn update_and_draw_title(
         Color::from_rgba(48, 238, 255, 255),
     );
     draw_text(
-        "32-BIT MOSSY DUNGEON  |  210 POWERUP CARDS (1/COLOR)  |  SEEDS & SAVES",
+        "32-BIT MOSSY DUNGEON  |  252 POWERUP CARDS (1/COLOR)  |  SEEDS & SAVES",
         VIRTUAL_W * 0.5 - 356.0,
         148.0,
         18.5,
@@ -971,32 +971,32 @@ fn update_and_draw_drop_sheet(
         let spec = powerup_spec(*kind);
         let count = ledger.count(*kind);
         let mult = ledger.multiplier_for(*kind);
-        let col_idx = idx / 8;
-        let row_idx = idx % 8;
+        let col_idx = idx / 9;
+        let row_idx = idx % 9;
         let x = 34.0 + (col_idx as f32) * 408.0;
-        let y = 108.0 + (row_idx as f32) * 63.0;
+        let y = 104.0 + (row_idx as f32) * 58.0;
         let rgb = kind.rgb();
         let frame_rgb = spec.rarity.frame_rgb();
 
-        draw_rectangle(x, y, 396.0, 57.0, Color::from_rgba(16, 19, 30, 255));
-        draw_rectangle_lines(x, y, 396.0, 57.0, 1.5, rgb_to_mq(frame_rgb, 190));
-        draw_rectangle(x + 3.0, y + 3.0, 5.0, 51.0, rgb_to_mq(rgb, 255));
+        draw_rectangle(x, y, 396.0, 52.0, Color::from_rgba(16, 19, 30, 255));
+        draw_rectangle_lines(x, y, 396.0, 52.0, 1.5, rgb_to_mq(frame_rgb, 190));
+        draw_rectangle(x + 3.0, y + 3.0, 5.0, 46.0, rgb_to_mq(rgb, 255));
         draw_texture_ex(
             sprites.powerup_sprite(*kind),
             x + 13.0,
-            y + 12.0,
+            y + 10.0,
             WHITE,
             DrawTextureParams {
-                dest_size: Some(vec2(32.0, 32.0)),
+                dest_size: Some(vec2(30.0, 30.0)),
                 ..Default::default()
             },
         );
 
         draw_text(
             format!("[{}] {}", spec.color_label, spec.name),
-            x + 52.0,
-            y + 21.0,
-            15.0,
+            x + 50.0,
+            y + 19.0,
+            14.5,
             rgb_to_mq(rgb, 255),
         );
         let short_power = if spec.power_summary.len() > 36 {
@@ -1006,16 +1006,16 @@ fn update_and_draw_drop_sheet(
         };
         draw_text(
             &short_power,
-            x + 52.0,
-            y + 37.0,
-            12.0,
+            x + 50.0,
+            y + 34.0,
+            11.5,
             Color::from_rgba(196, 206, 234, 255),
         );
         draw_text(
             spec.rarity.label(),
-            x + 52.0,
-            y + 51.0,
-            11.0,
+            x + 50.0,
+            y + 47.0,
+            10.5,
             rgb_to_mq(frame_rgb, 225),
         );
 
@@ -1026,8 +1026,8 @@ fn update_and_draw_drop_sheet(
         } else {
             Color::from_rgba(72, 232, 142, 255)
         };
-        draw_text(format!("#{count}"), x + 332.0, y + 22.0, 14.5, WHITE);
-        draw_text(format!("{mult:.2}x"), x + 328.0, y + 45.0, 16.5, mult_col);
+        draw_text(format!("#{count}"), x + 332.0, y + 20.0, 14.0, WHITE);
+        draw_text(format!("{mult:.2}x"), x + 328.0, y + 41.0, 16.0, mult_col);
     }
 
     let back_rect = Rect::new(42.0, 636.0, 220.0, 44.0);
@@ -2119,7 +2119,7 @@ fn draw_gameplay_scene(
     // 7. HIGHLIGHTED POST-DARKNESS GLOW & BLOOM PASS (collecting light sources is the star!).
     let glow_on = app.settings.bullet_glow;
 
-    // 7a. Player collected-light glowing halo ring!
+    // 7a. Player collected-light glowing halo ring + UNMISTAKABLE PLAYER HIGHLIGHT BEACON!
     if glow_on {
         let light_r_px = state.player.effective_light_radius() * px_per_x;
         let pulse = 1.0 + 0.03 * (state.elapsed * 4.5).sin();
@@ -2143,6 +2143,72 @@ fn draw_gameplay_scene(
             1.4,
             rgb_to_mq(lrgb, 44),
         );
+    }
+
+    // 7a1. High-visibility Player Ground Beacon, Shield Barrier Ring & Cyan-White Silhouette Outline!
+    {
+        let p_pulse = 1.0 + 0.06 * (state.elapsed * 6.0).sin();
+        // Soft bright spotlight disc right under the player so you NEVER lose track of yourself.
+        draw_circle(
+            pp.x,
+            pp.y + 4.0,
+            24.0 * p_pulse,
+            Color::from_rgba(72, 246, 255, 44),
+        );
+        draw_circle_lines(
+            pp.x,
+            pp.y + 4.0,
+            24.0 * p_pulse,
+            2.2,
+            Color::from_rgba(128, 252, 255, 215),
+        );
+        // Four crisp corner locator ticks around player feet
+        let tick_r = 28.0 * p_pulse;
+        for (dx, dy) in [(-1.0_f32, 0.0_f32), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            draw_line(
+                pp.x + dx * (tick_r - 5.0),
+                pp.y + 4.0 + dy * (tick_r - 5.0),
+                pp.x + dx * (tick_r + 2.0),
+                pp.y + 4.0 + dy * (tick_r + 2.0),
+                2.2,
+                WHITE,
+            );
+        }
+        // Directional facing/movement chevron
+        let fdir = state.player.facing.normalized();
+        if fdir.len_sq() > 1e-4 {
+            let tip = vec2(pp.x + fdir.x * 32.0, pp.y + fdir.y * 32.0);
+            let perp = vec2(-fdir.y, fdir.x);
+            let b1 = vec2(
+                pp.x + fdir.x * 24.0 + perp.x * 5.0,
+                pp.y + fdir.y * 24.0 + perp.y * 5.0,
+            );
+            let b2 = vec2(
+                pp.x + fdir.x * 24.0 - perp.x * 5.0,
+                pp.y + fdir.y * 24.0 - perp.y * 5.0,
+            );
+            draw_triangle(tip, b1, b2, Color::from_rgba(168, 255, 255, 230));
+        }
+
+        // Shimmering Energy Shield aura ring when player has active shields!
+        if state.player.shield > 0 {
+            let sh_r = 29.0 + 1.5 * (state.elapsed * 8.0).sin();
+            draw_circle(pp.x, pp.y, sh_r, Color::from_rgba(68, 206, 255, 32));
+            draw_circle_lines(pp.x, pp.y, sh_r, 2.5, Color::from_rgba(92, 232, 255, 235));
+        }
+
+        // Re-draw crisp 32-bit Player sprite ABOVE darkness with a bright cyan-white silhouette outline!
+        if !blink_skip {
+            draw_outlined_sprite(
+                sprites.class_sprite(state.player.class),
+                sprites.class_mask(state.player.class),
+                pp,
+                46.0,
+                2.2,
+                WHITE,
+                Color::from_rgba(124, 252, 255, 255),
+            );
+        }
     }
 
     // 7a2. Dungeon Wall & Pillar Torches blazing with warm medieval amber firelight above darkness!
@@ -2196,7 +2262,7 @@ fn draw_gameplay_scene(
         }
     }
 
-    // 7c. Roaring Ground Fire Patches blaze brightly above the darkness!
+    // 7c. Roaring Ground Fire Patches (Hostile enemy fire gets a crisp crimson danger outline!).
     for fire in &state.fire_patches {
         if !in_view(fire.pos, fire.radius + 1.5) {
             continue;
@@ -2217,6 +2283,31 @@ fn draw_gameplay_scene(
                 sp.y,
                 r_px * 0.95 + flick * 0.6,
                 Color::from_rgba(255, 176, 44, (86.0 * fade) as u8),
+            );
+        }
+        // Clear friend-vs-foe outline on fire pools!
+        if fire.hurts_player {
+            draw_circle_lines(
+                sp.x,
+                sp.y,
+                r_px + 2.0,
+                3.5,
+                Color::from_rgba(12, 4, 8, (220.0 * fade) as u8),
+            );
+            draw_circle_lines(
+                sp.x,
+                sp.y,
+                r_px,
+                2.4,
+                Color::from_rgba(255, 42, 72, (245.0 * fade) as u8),
+            );
+        } else {
+            draw_circle_lines(
+                sp.x,
+                sp.y,
+                r_px,
+                1.5,
+                Color::from_rgba(124, 244, 255, (140.0 * fade) as u8),
             );
         }
         // Dancing pixel flame tongues!
@@ -2242,6 +2333,104 @@ fn draw_gameplay_scene(
                 sp.y + oy - h * 0.45,
                 1.8 * fade,
                 Color::from_rgba(255, 255, 236, (220.0 * fade) as u8),
+            );
+        }
+    }
+
+    // 7d1. Illuminated Enemies & Bosses: Vivid Hostile CRIMSON-RED Outlines & Threat Rings!
+    for e in &state.enemies {
+        if !in_view(e.pos, 2.2) {
+            continue;
+        }
+        let (vis, _) = engine::light_at(state, &lights, e.pos);
+        let reveal = if e.kind.is_boss() {
+            (vis * 1.4).clamp(0.75, 1.0)
+        } else if e.carries_torch {
+            (vis * 1.25).clamp(0.68, 1.0)
+        } else {
+            ((vis - 0.10) * 2.4).clamp(0.0, 1.0)
+        };
+        if reveal <= 0.08 {
+            continue;
+        }
+        let sp = world_to_px(e.pos);
+        let size = if e.kind.is_boss() {
+            92.0
+        } else if e.kind == EnemyKind::NecroTurret || e.kind == EnemyKind::Bloater {
+            50.0
+        } else {
+            42.0
+        };
+        let threat_r = size * 0.44;
+        if e.kind.is_boss() {
+            let bpulse = 1.0 + 0.05 * (state.elapsed * 6.5).sin();
+            draw_circle_lines(
+                sp.x,
+                sp.y + 6.0,
+                threat_r * 1.18 * bpulse,
+                3.0,
+                Color::from_rgba(255, 42, 72, (235.0 * reveal) as u8),
+            );
+            draw_circle_lines(
+                sp.x,
+                sp.y + 6.0,
+                threat_r * 1.04 * bpulse,
+                1.8,
+                Color::from_rgba(255, 198, 62, (215.0 * reveal) as u8),
+            );
+        } else {
+            draw_circle_lines(
+                sp.x,
+                sp.y + 5.0,
+                threat_r,
+                2.0,
+                Color::from_rgba(255, 48, 76, (215.0 * reveal) as u8),
+            );
+        }
+        let tint = if app.settings.hit_flash && e.hit_flash > 0.0 {
+            Color::new(2.0, 2.0, 2.0, reveal)
+        } else if e.chill_timer > 0.0 {
+            Color::from_rgba(148, 228, 255, (255.0 * reveal) as u8)
+        } else if e.burn_timer > 0.0 && ((state.elapsed * 12.0) as u32).is_multiple_of(2) {
+            Color::from_rgba(255, 168, 92, (255.0 * reveal) as u8)
+        } else if e.bleed_timer > 0.0 && ((state.elapsed * 10.0) as u32).is_multiple_of(2) {
+            Color::from_rgba(255, 104, 118, (255.0 * reveal) as u8)
+        } else {
+            Color::new(1.0, 1.0, 1.0, reveal)
+        };
+        let outline_col = if e.kind.is_boss() {
+            Color::from_rgba(255, 46, 78, (255.0 * reveal) as u8)
+        } else {
+            Color::from_rgba(255, 56, 72, (240.0 * reveal) as u8)
+        };
+        draw_outlined_sprite(
+            sprites.enemy_sprite(e.kind),
+            sprites.enemy_mask(e.kind),
+            sp,
+            size,
+            if e.kind.is_boss() { 3.0 } else { 2.0 },
+            tint,
+            outline_col,
+        );
+        if e.hp < e.max_hp && !e.kind.is_boss() {
+            let ratio = (e.hp / e.max_hp).clamp(0.0, 1.0);
+            let bar_w = 34.0;
+            let bx = sp.x - bar_w * 0.5;
+            let by = sp.y - size * 0.5 - 8.0;
+            draw_rectangle(
+                bx - 1.0,
+                by - 1.0,
+                bar_w + 2.0,
+                7.0,
+                Color::from_rgba(8, 6, 12, 235),
+            );
+            draw_rectangle(bx, by, bar_w, 5.0, Color::from_rgba(52, 16, 24, 230));
+            draw_rectangle(
+                bx,
+                by,
+                bar_w * ratio,
+                5.0,
+                Color::from_rgba(255, 52, 78, 255),
             );
         }
     }
@@ -2375,8 +2564,17 @@ fn draw_gameplay_scene(
                 draw_circle(sp.x, sp.y + bob, 12.0, rgb_to_mq(rgb, 75));
             }
         }
-        // Re-draw crisp pickup icon softly lit above darkness so drops are unmistakable!
+        // Re-draw crisp pickup icon with a golden-white loot diamond border so drops never look like attacks!
         let sz = if is_relic { 30.0 } else { 22.0 };
+        draw_poly_lines(
+            sp.x,
+            sp.y + bob,
+            4,
+            sz * 0.78,
+            0.0,
+            2.0,
+            Color::from_rgba(255, 236, 128, 225),
+        );
         draw_texture_ex(
             sprites.powerup_sprite(pickup.kind),
             sp.x - sz * 0.5,
@@ -2421,7 +2619,8 @@ fn draw_gameplay_scene(
         );
     }
 
-    // 7g. Player Bullets, Rail Slugs, Seeker Missiles & Spinning Sawblades with Multi-Ring Glow!
+    // 7g. FRIENDLY Player Attacks (Bullets, Rail Slugs, Seeker Missiles, Sawblades)
+    //     outlined in crisp COOL CYAN-WHITE so friendly fire never confuses with enemy bullets!
     for b in &state.player_bullets {
         if !in_view(b.pos, 1.2) {
             continue;
@@ -2459,11 +2658,11 @@ fn draw_gameplay_scene(
                 tail.y,
                 sp.x,
                 sp.y,
-                7.0,
-                Color::from_rgba(92, 224, 255, 130),
+                9.5,
+                Color::from_rgba(168, 252, 255, 190),
             );
-            draw_line(tail.x, tail.y, sp.x, sp.y, 3.2, WHITE);
-            draw_circle(sp.x, sp.y, 4.5, WHITE);
+            draw_line(tail.x, tail.y, sp.x, sp.y, 4.0, WHITE);
+            draw_circle(sp.x, sp.y, 5.2, WHITE);
         } else if b.is_missile {
             let dir = b.vel.normalized();
             let tail = vec2(sp.x - dir.x * 16.0, sp.y - dir.y * 16.0);
@@ -2472,10 +2671,11 @@ fn draw_gameplay_scene(
                 tail.y,
                 sp.x,
                 sp.y,
-                4.2,
-                Color::from_rgba(68, 224, 255, 210),
+                6.2,
+                Color::from_rgba(180, 252, 255, 220),
             );
-            draw_circle(sp.x, sp.y, 4.4, Color::from_rgba(180, 250, 255, 255));
+            draw_circle_lines(sp.x, sp.y, 6.2, 1.8, WHITE);
+            draw_circle(sp.x, sp.y, 4.4, Color::from_rgba(124, 244, 255, 255));
             draw_circle(tail.x, tail.y, 2.8, Color::from_rgba(255, 184, 56, 220));
         } else if b.is_blade || b.weapon == WeaponId::Sawblade {
             let spin = state.elapsed * 16.0 + b.pos.x;
@@ -2483,22 +2683,30 @@ fn draw_gameplay_scene(
                 sp.x,
                 sp.y,
                 6,
-                9.5,
+                10.5,
                 spin.to_degrees(),
-                Color::from_rgba(220, 232, 245, 255),
+                Color::from_rgba(220, 242, 255, 255),
             );
             draw_poly_lines(
                 sp.x,
                 sp.y,
                 6,
-                10.5,
+                11.8,
                 spin.to_degrees(),
-                2.0,
-                Color::from_rgba(235, 36, 58, 255),
+                2.2,
+                Color::from_rgba(148, 250, 255, 255),
             );
-            draw_circle(sp.x, sp.y, 3.8, Color::from_rgba(255, 64, 88, 255));
+            draw_circle(sp.x, sp.y, 3.8, col);
             draw_circle(sp.x, sp.y, 1.8, WHITE);
         } else {
+            // Crisp cyan-white friendly outline around every player shot!
+            draw_rectangle(
+                sp.x - 5.5,
+                sp.y - 5.5,
+                11.0,
+                11.0,
+                Color::from_rgba(176, 252, 255, 235),
+            );
             draw_rectangle(sp.x - 4.0, sp.y - 4.0, 8.0, 8.0, col);
             draw_rectangle(sp.x - 1.5, sp.y - 1.5, 3.0, 3.0, WHITE);
         }
@@ -2555,6 +2763,7 @@ fn draw_gameplay_scene(
             draw_circle(dp.x, dp.y, 18.0, Color::from_rgba(86, 232, 255, 48));
             draw_circle(dp.x, dp.y, 10.0, Color::from_rgba(148, 246, 255, 86));
         }
+        draw_circle_lines(dp.x, dp.y, 14.0, 1.8, Color::from_rgba(148, 252, 255, 225));
         draw_texture_ex(
             sprites.powerup_sprite(PowerupKind::EchoDrones),
             dp.x - 12.0,
@@ -2582,7 +2791,7 @@ fn draw_gameplay_scene(
         );
     }
 
-    // 7h. Whirling Blood Scythes (gleaming spinning crimson crescent blades!)
+    // 7h. Whirling Blood Scythes (friendly spinning blades with cyan-white outer safety halo!)
     let blade_positions = state.player.blade_positions();
     for (idx, blade_pos) in blade_positions.iter().enumerate() {
         let sp = world_to_px(*blade_pos);
@@ -2591,6 +2800,7 @@ fn draw_gameplay_scene(
             draw_circle(sp.x, sp.y, 20.0, Color::from_rgba(240, 28, 56, 54));
             draw_circle(sp.x, sp.y, 12.0, Color::from_rgba(255, 72, 92, 92));
         }
+        draw_circle_lines(sp.x, sp.y, 15.0, 1.6, Color::from_rgba(168, 248, 255, 195));
         draw_texture_ex(
             sprites.powerup_sprite(PowerupKind::BloodScythe),
             sp.x - 15.0,
@@ -2612,6 +2822,7 @@ fn draw_gameplay_scene(
             draw_circle(sp.x, sp.y, 16.0, rgb_to_mq(rgb, 56));
             draw_circle(sp.x, sp.y, 10.0, rgb_to_mq(rgb, 105));
         }
+        draw_circle_lines(sp.x, sp.y, 8.2, 1.8, Color::from_rgba(186, 248, 255, 235));
         draw_circle(sp.x, sp.y, 6.8, rgb_to_mq(rgb, 255));
         draw_circle(sp.x, sp.y, 3.0, WHITE);
     }
@@ -2629,7 +2840,7 @@ fn draw_gameplay_scene(
         );
     }
 
-    // 7j. Enemy Bullets with bright bloom so curtains pop cleanly in darkness!
+    // 7j. HOSTILE ENEMY ATTACKS: High-Contrast 3-Layer Danger Outline (Black Rim -> Crimson Ring -> Hot Core)!
     for eb in &state.enemy_bullets {
         if !in_view(eb.pos, 0.5) {
             continue;
@@ -2643,41 +2854,37 @@ fn draw_gameplay_scene(
             EnemyBulletStyle::Boss => Color::from_rgba(255, 42, 86, 255),
         };
         if glow_on {
-            draw_circle(sp.x, sp.y, 13.0, Color::new(col.r, col.g, col.b, 0.24));
-            draw_circle(sp.x, sp.y, 8.5, Color::new(col.r, col.g, col.b, 0.42));
+            draw_circle(sp.x, sp.y, 15.0, Color::from_rgba(255, 34, 68, 56));
+            draw_circle(sp.x, sp.y, 10.5, Color::new(col.r, col.g, col.b, 0.44));
         }
-        draw_circle(sp.x, sp.y, 5.8, col);
-        draw_circle(sp.x, sp.y, 2.5, WHITE);
+        // Layer 1: Pitch-black contrast rim so enemy bullets pop over ANY tile, fire, or light!
+        draw_circle(sp.x, sp.y, 8.6, Color::from_rgba(10, 4, 10, 245));
+        // Layer 2: Blazing hostile crimson danger outline ring!
+        draw_circle_lines(sp.x, sp.y, 8.6, 2.4, Color::from_rgba(255, 38, 68, 255));
+        // Layer 3: Style-colored body + bright incandescent core!
+        draw_circle(sp.x, sp.y, 6.0, col);
+        draw_circle(sp.x, sp.y, 2.8, WHITE);
     }
 
-    // Mask out any slight overhang around all 4 arena borders so huge-world clipping stays razor clean.
-    draw_rectangle(
-        0.0,
-        0.0,
-        VIRTUAL_W,
-        ay.max(0.0),
-        Color::from_rgba(6, 7, 12, 255),
-    );
-    draw_rectangle(
-        0.0,
-        0.0,
-        ax.max(0.0),
-        VIRTUAL_H,
-        Color::from_rgba(6, 7, 12, 255),
-    );
+    // Mask out any overhang around all 4 arena borders — extending well past 0..VIRTUAL_W/H
+    // so off-viewport dungeon tiles/torches never peek into letterbox margins on wide/tall displays!
+    let pad = 420.0;
+    let bg = Color::from_rgba(6, 7, 12, 255);
+    draw_rectangle(-pad, -pad, VIRTUAL_W + pad * 2.0, (ay + pad).max(0.0), bg);
+    draw_rectangle(-pad, -pad, (ax + pad).max(0.0), VIRTUAL_H + pad * 2.0, bg);
     draw_rectangle(
         ax + ARENA_PX_W,
-        0.0,
-        (VIRTUAL_W - (ax + ARENA_PX_W)).max(0.0),
-        VIRTUAL_H,
-        Color::from_rgba(6, 7, 12, 255),
+        -pad,
+        (VIRTUAL_W + pad - (ax + ARENA_PX_W)).max(0.0),
+        VIRTUAL_H + pad * 2.0,
+        bg,
     );
     draw_rectangle(
-        0.0,
+        -pad,
         ay + ARENA_PX_H,
-        VIRTUAL_W,
-        (VIRTUAL_H - (ay + ARENA_PX_H)).max(0.0),
-        Color::from_rgba(6, 7, 12, 255),
+        VIRTUAL_W + pad * 2.0,
+        (VIRTUAL_H + pad - (ay + ARENA_PX_H)).max(0.0),
+        bg,
     );
 
     // Top bar: Procedural Boss HP Bar (unique name + mixed templates + ledger/terrain aura) or Wave HUD.
@@ -2807,12 +3014,12 @@ fn draw_gameplay_scene(
     } else {
         draw_text(
             format!(
-                "{}  |  1 Powerup/Color (210 Cards)  |  [F5] Save  |  [M] Sheet  |  [P] Pause",
+                "{}  |  252 Cards  |  CYAN=YOU/SHOTS  RED=ENEMY/DANGER  |  [P] Pause",
                 b_spec.env_tip
             ),
             ARENA_X,
             686.0,
-            15.5,
+            15.0,
             Color::from_rgba(148, 162, 196, 255),
         );
     }
@@ -3155,34 +3362,90 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
     draw_text(
         "HP",
         x,
-        ARENA_Y + 136.0,
-        14.5,
+        ARENA_Y + 132.0,
+        13.5,
         Color::from_rgba(154, 166, 198, 255),
     );
-    for i in 0..state.player.max_hp {
+    let max_hp = state.player.max_hp.max(1);
+    let hp_pip_w = if max_hp > 10 {
+        11.0
+    } else if max_hp > 7 {
+        14.0
+    } else {
+        16.0
+    };
+    let hp_step = hp_pip_w + 3.0;
+    for i in 0..max_hp {
         let col = if i < state.player.hp {
             Color::from_rgba(255, 68, 96, 255)
         } else {
             Color::from_rgba(52, 26, 36, 255)
         };
         draw_rectangle(
-            x + 26.0 + (i as f32) * 20.0,
-            ARENA_Y + 123.0,
-            15.0,
-            13.0,
+            x + 30.0 + (i as f32) * hp_step,
+            ARENA_Y + 121.0,
+            hp_pip_w,
+            11.0,
             col,
         );
     }
-    if state.player.shield > 0 {
-        for i in 0..state.player.shield {
-            draw_rectangle(
-                x + 190.0 + (i as f32) * 18.0,
-                ARENA_Y + 124.0,
-                13.0,
-                11.0,
-                Color::from_rgba(88, 224, 255, 255),
+    if state.player.hp_regen_rate > 0.0 && state.player.hp < state.player.max_hp {
+        let fill = state.player.hp_regen_progress.clamp(0.0, 1.0);
+        let next_x = x + 30.0 + (state.player.hp as f32) * hp_step;
+        draw_rectangle(
+            next_x,
+            ARENA_Y + 121.0,
+            hp_pip_w * fill,
+            11.0,
+            Color::from_rgba(116, 246, 154, 215),
+        );
+    }
+
+    draw_text(
+        "SHD",
+        x,
+        ARENA_Y + 148.0,
+        13.0,
+        Color::from_rgba(92, 224, 255, 255),
+    );
+    let max_shd = state.player.max_shield.max(1);
+    let shd_pip_w = 22.0;
+    let shd_step = 26.0;
+    for i in 0..max_shd {
+        let sx = x + 30.0 + (i as f32) * shd_step;
+        let sy = ARENA_Y + 137.0;
+        if i < state.player.shield {
+            draw_rectangle(sx, sy, shd_pip_w, 10.0, Color::from_rgba(88, 228, 255, 255));
+        } else {
+            draw_rectangle(sx, sy, shd_pip_w, 10.0, Color::from_rgba(18, 36, 52, 255));
+            draw_rectangle_lines(
+                sx,
+                sy,
+                shd_pip_w,
+                10.0,
+                1.0,
+                Color::from_rgba(58, 126, 168, 220),
             );
+            if i == state.player.shield && state.player.shield_regen_rate > 0.0 {
+                let fill = state.player.shield_regen_progress.clamp(0.0, 1.0);
+                draw_rectangle(
+                    sx + 1.0,
+                    sy + 1.0,
+                    (shd_pip_w - 2.0) * fill,
+                    8.0,
+                    Color::from_rgba(74, 204, 245, 185),
+                );
+            }
         }
+    }
+    if state.player.hp_regen_rate > 0.0 || state.player.shield_regen_rate > 0.0 {
+        draw_text(
+            "REGEN",
+            x + 30.0 + (max_shd as f32) * shd_step + 4.0,
+            ARENA_Y + 147.0,
+            11.5,
+            Color::from_rgba(116, 246, 178, 240),
+        );
     }
 
     let light_line = if state.player.stack(PowerupKind::BlinkDash) > 0 {
@@ -3208,16 +3471,16 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
     draw_text(
         &light_line,
         x,
-        ARENA_Y + 156.0,
-        14.0,
+        ARENA_Y + 166.0,
+        13.5,
         rgb_to_mq(state.player.lantern_rgb, 255),
     );
 
     // 4. DUNGEON RADAR MINI-MAP (shows entire 240x160 world + stone obstacles + torches!)
     let map_x = x;
-    let map_y = ARENA_Y + 164.0;
+    let map_y = ARENA_Y + 173.0;
     let map_w = bar_w;
-    let map_h = 80.0;
+    let map_h = 72.0;
     draw_rectangle(map_x, map_y, map_w, map_h, Color::from_rgba(8, 10, 18, 255));
     draw_rectangle_lines(
         map_x,
@@ -3313,7 +3576,7 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             draw_text(&short_name, x + 48.0, y, 12.5, WHITE);
         } else {
             draw_text(
-                "[OPEN - 30 CARDS]",
+                "[OPEN - 36 CARDS]",
                 x + 48.0,
                 y,
                 12.5,
@@ -3322,9 +3585,9 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         }
     }
 
-    // 6. Active Arsenal (Blades, Fire, Tracking, Movement, Firearms & Rare Light Relics!)
+    // 6. Active Arsenal (Blades, Fire, Tracking, Movement, Firearms, Defense & Light Relics!)
     draw_text(
-        "ACTIVE ARSENAL (BLADE/FIRE/GUN/TRACK)",
+        "ACTIVE ARSENAL (BLADE/DEF/GUN/TRACK)",
         x,
         ARENA_Y + 436.0,
         12.0,
@@ -3343,14 +3606,14 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
 
     if active_specials.is_empty() {
         draw_text(
-            "Collect drops for Blades, Fire,",
+            "Collect drops for Health, Shields,",
             x,
             ARENA_Y + 458.0,
             13.0,
             Color::from_rgba(116, 128, 158, 255),
         );
         draw_text(
-            "Drones, Blink, Guns & Light Relics!",
+            "Blades, Fire, Guns & Light Relics!",
             x,
             ARENA_Y + 476.0,
             13.0,
@@ -3393,6 +3656,46 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         13.0,
         Color::from_rgba(214, 86, 255, 255),
     );
+}
+
+/// Draws a 32-bit sprite with a crisp 8-direction silhouette outline using its pre-baked white body mask.
+fn draw_outlined_sprite(
+    tex: &Texture2D,
+    mask: &Texture2D,
+    center: Vec2,
+    size: f32,
+    thickness: f32,
+    tint: Color,
+    outline: Color,
+) {
+    let half = size * 0.5;
+    let params = DrawTextureParams {
+        dest_size: Some(vec2(size, size)),
+        ..Default::default()
+    };
+    if outline.a > 0.01 && thickness > 0.0 {
+        let diag = thickness * 0.72;
+        let offsets = [
+            (-thickness, 0.0),
+            (thickness, 0.0),
+            (0.0, -thickness),
+            (0.0, thickness),
+            (-diag, -diag),
+            (diag, -diag),
+            (-diag, diag),
+            (diag, diag),
+        ];
+        for (ox, oy) in offsets {
+            draw_texture_ex(
+                mask,
+                center.x - half + ox,
+                center.y - half + oy,
+                outline,
+                params.clone(),
+            );
+        }
+    }
+    draw_texture_ex(tex, center.x - half, center.y - half, tint, params);
 }
 
 fn draw_pause_box(app: &GuiApp, state: &GameState) {

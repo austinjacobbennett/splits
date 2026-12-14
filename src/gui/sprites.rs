@@ -422,6 +422,35 @@ impl PixelCanvas {
         tex.set_filter(FilterMode::Nearest);
         tex
     }
+
+    /// Produces both the 32-bit shaded sprite texture and a pure-white silhouette mask of its
+    /// opaque body pixels (excluding soft ground shadows) for pixel-accurate colored outlines!
+    fn into_texture_and_mask(self) -> (Texture2D, Texture2D) {
+        let mut mask_bytes = vec![0u8; self.bytes.len()];
+        for i in (0..self.bytes.len()).step_by(4) {
+            if self.bytes[i + 3] >= 200 {
+                mask_bytes[i] = 255;
+                mask_bytes[i + 1] = 255;
+                mask_bytes[i + 2] = 255;
+                mask_bytes[i + 3] = 255;
+            }
+        }
+        let sprite = Image {
+            bytes: self.bytes,
+            width: self.w as u16,
+            height: self.h as u16,
+        };
+        let mask = Image {
+            bytes: mask_bytes,
+            width: self.w as u16,
+            height: self.h as u16,
+        };
+        let tex = Texture2D::from_image(&sprite);
+        tex.set_filter(FilterMode::Nearest);
+        let mask_tex = Texture2D::from_image(&mask);
+        mask_tex.set_filter(FilterMode::Nearest);
+        (tex, mask_tex)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -703,7 +732,7 @@ fn build_obstacle_texture(kind: ObstacleKind, variant: usize) -> Texture2D {
 // High-Detail 32x32 32-Bit Player Class Sprites
 // ---------------------------------------------------------------------------
 
-fn build_player_sprite(class: ClassId) -> Texture2D {
+fn build_player_sprite(class: ClassId) -> (Texture2D, Texture2D) {
     let mut c = PixelCanvas::new(32, 32);
     let outline = [12, 14, 22, 255];
 
@@ -919,14 +948,14 @@ fn build_player_sprite(class: ClassId) -> Texture2D {
     }
 
     c.add_outline(outline);
-    c.into_texture()
+    c.into_texture_and_mask()
 }
 
 // ---------------------------------------------------------------------------
 // High-Detail 32x32 32-Bit Regular Zombie Sprites
 // ---------------------------------------------------------------------------
 
-fn build_enemy_sprite(kind: EnemyKind) -> Texture2D {
+fn build_enemy_sprite(kind: EnemyKind) -> (Texture2D, Texture2D) {
     match kind {
         EnemyKind::BossMarrowKing | EnemyKind::BossPyreJuggernaut | EnemyKind::BossPlagueArchon => {
             return build_boss_sprite(kind);
@@ -1172,14 +1201,14 @@ fn build_enemy_sprite(kind: EnemyKind) -> Texture2D {
     }
 
     c.add_outline(outline);
-    c.into_texture()
+    c.into_texture_and_mask()
 }
 
 // ---------------------------------------------------------------------------
 // High-Detail 48x48 32-Bit Boss Sprites
 // ---------------------------------------------------------------------------
 
-fn build_boss_sprite(kind: EnemyKind) -> Texture2D {
+fn build_boss_sprite(kind: EnemyKind) -> (Texture2D, Texture2D) {
     let mut c = PixelCanvas::new(48, 48);
     let outline = [12, 12, 18, 255];
     c.fill_ellipse(24.0, 42.5, 16.5, 4.5, [6, 8, 12, 155]);
@@ -1369,7 +1398,7 @@ fn build_boss_sprite(kind: EnemyKind) -> Texture2D {
     }
 
     c.add_outline(outline);
-    c.into_texture()
+    c.into_texture_and_mask()
 }
 
 // ---------------------------------------------------------------------------
@@ -1435,18 +1464,18 @@ pub struct SpriteAtlas {
     pub obs_wall: [Texture2D; 2],
     pub obs_torch_column: [Texture2D; 2],
     pub obs_sarcophagus: [Texture2D; 2],
-    pub ranger: Texture2D,
-    pub breacher: Texture2D,
-    pub pyro: Texture2D,
-    pub arcanist: Texture2D,
-    pub shambler: Texture2D,
-    pub spitter: Texture2D,
-    pub bloater: Texture2D,
-    pub screamer: Texture2D,
-    pub turret: Texture2D,
-    pub boss: Texture2D,
-    pub boss_pyre: Texture2D,
-    pub boss_archon: Texture2D,
+    pub ranger: (Texture2D, Texture2D),
+    pub breacher: (Texture2D, Texture2D),
+    pub pyro: (Texture2D, Texture2D),
+    pub arcanist: (Texture2D, Texture2D),
+    pub shambler: (Texture2D, Texture2D),
+    pub spitter: (Texture2D, Texture2D),
+    pub bloater: (Texture2D, Texture2D),
+    pub screamer: (Texture2D, Texture2D),
+    pub turret: (Texture2D, Texture2D),
+    pub boss: (Texture2D, Texture2D),
+    pub boss_pyre: (Texture2D, Texture2D),
+    pub boss_archon: (Texture2D, Texture2D),
     pub powerups: [Texture2D; PowerupKind::COUNT],
 }
 
@@ -1882,6 +1911,54 @@ impl SpriteAtlas {
                 ],
                 common_palette,
             ),
+            // 24: VITALITY HEART (HEALTH) — Glowing emerald-crimson vitality heart with white cross!
+            sprite_32bit_from_grid(
+                &[
+                    ".OOOO..OOOO.",
+                    "OGLLGOOGLLGO",
+                    "OGWWGGGGGGGO",
+                    "OGWGGWWGGGGO",
+                    "OGGGWWWWGGGO",
+                    ".OGGGWWGGGO.",
+                    "..OGGGGGGO..",
+                    "...OGGGGO...",
+                    "....OGGO....",
+                    ".....OO.....",
+                ],
+                common_palette,
+            ),
+            // 25: AEGIS BASTION (SHIELD) — Radiant cyan-blue riveted energy shield!
+            sprite_32bit_from_grid(
+                &[
+                    "..OOOOOOOO..",
+                    ".OCCCCCCCCO.",
+                    "OCCWWCCWWCCO",
+                    "OCCWCCCCWCCO",
+                    "OCBCCCCCCBCO",
+                    "OCBBWWWWBBCO",
+                    ".OCBBCCBBCO.",
+                    "..OCBBBBCO..",
+                    "...OCBBCO...",
+                    "....OOOO....",
+                ],
+                common_palette,
+            ),
+            // 26: IRON CARAPACE (ARMOR) — Gilded amber & steel fortified breastplate!
+            sprite_32bit_from_grid(
+                &[
+                    ".OOOOOOOOOO.",
+                    "OAAWWSSWWAAO",
+                    "OAASSSSSSAAO",
+                    "OASTTYYTTSAO",
+                    "OASTYWWYTSAO",
+                    "OASTTYYTTSAO",
+                    ".OASTTTTSAO.",
+                    "..OAAYYAAO..",
+                    "...OAAAAO...",
+                    "....OOOO....",
+                ],
+                common_palette,
+            ),
         ];
 
         Self {
@@ -1933,24 +2010,48 @@ impl SpriteAtlas {
     #[must_use]
     pub fn class_sprite(&self, class: ClassId) -> &Texture2D {
         match class {
-            ClassId::Ranger => &self.ranger,
-            ClassId::Breacher => &self.breacher,
-            ClassId::Pyro => &self.pyro,
-            ClassId::Arcanist => &self.arcanist,
+            ClassId::Ranger => &self.ranger.0,
+            ClassId::Breacher => &self.breacher.0,
+            ClassId::Pyro => &self.pyro.0,
+            ClassId::Arcanist => &self.arcanist.0,
+        }
+    }
+
+    #[must_use]
+    pub fn class_mask(&self, class: ClassId) -> &Texture2D {
+        match class {
+            ClassId::Ranger => &self.ranger.1,
+            ClassId::Breacher => &self.breacher.1,
+            ClassId::Pyro => &self.pyro.1,
+            ClassId::Arcanist => &self.arcanist.1,
         }
     }
 
     #[must_use]
     pub fn enemy_sprite(&self, kind: EnemyKind) -> &Texture2D {
         match kind {
-            EnemyKind::Shambler => &self.shambler,
-            EnemyKind::Spitter => &self.spitter,
-            EnemyKind::Bloater => &self.bloater,
-            EnemyKind::Screamer => &self.screamer,
-            EnemyKind::NecroTurret => &self.turret,
-            EnemyKind::BossMarrowKing => &self.boss,
-            EnemyKind::BossPyreJuggernaut => &self.boss_pyre,
-            EnemyKind::BossPlagueArchon => &self.boss_archon,
+            EnemyKind::Shambler => &self.shambler.0,
+            EnemyKind::Spitter => &self.spitter.0,
+            EnemyKind::Bloater => &self.bloater.0,
+            EnemyKind::Screamer => &self.screamer.0,
+            EnemyKind::NecroTurret => &self.turret.0,
+            EnemyKind::BossMarrowKing => &self.boss.0,
+            EnemyKind::BossPyreJuggernaut => &self.boss_pyre.0,
+            EnemyKind::BossPlagueArchon => &self.boss_archon.0,
+        }
+    }
+
+    #[must_use]
+    pub fn enemy_mask(&self, kind: EnemyKind) -> &Texture2D {
+        match kind {
+            EnemyKind::Shambler => &self.shambler.1,
+            EnemyKind::Spitter => &self.spitter.1,
+            EnemyKind::Bloater => &self.bloater.1,
+            EnemyKind::Screamer => &self.screamer.1,
+            EnemyKind::NecroTurret => &self.turret.1,
+            EnemyKind::BossMarrowKing => &self.boss.1,
+            EnemyKind::BossPyreJuggernaut => &self.boss_pyre.1,
+            EnemyKind::BossPlagueArchon => &self.boss_archon.1,
         }
     }
 

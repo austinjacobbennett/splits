@@ -433,6 +433,34 @@ fn update_timers(state: &mut GameState, dt: f32) {
         }
     }
 
+    // Passive HP regeneration from VitalityHeart & catalog health upgrades.
+    if state.player.hp_regen_rate > 0.0 && state.player.hp < state.player.max_hp {
+        state.player.hp_regen_progress += state.player.hp_regen_rate * dt;
+        if state.player.hp_regen_progress >= 1.0 {
+            state.player.hp_regen_progress -= 1.0;
+            state.player.hp = (state.player.hp + 1).min(state.player.max_hp);
+            let p = state.player.pos;
+            spawn_colored_particles(state, p, ParticleKind::HealNova, [76, 246, 134], 6);
+            state.push_toast("VITALITY REGEN! +1 HP", false);
+        }
+    } else {
+        state.player.hp_regen_progress = 0.0;
+    }
+
+    // Auto-recharging energy shield from AegisBastion & catalog shield upgrades.
+    if state.player.shield_regen_rate > 0.0 && state.player.shield < state.player.max_shield {
+        state.player.shield_regen_progress += state.player.shield_regen_rate * dt;
+        if state.player.shield_regen_progress >= 1.0 {
+            state.player.shield_regen_progress -= 1.0;
+            state.player.shield = (state.player.shield + 1).min(state.player.max_shield);
+            let p = state.player.pos;
+            spawn_colored_particles(state, p, ParticleKind::GrazeSpark, [72, 224, 255], 7);
+            state.push_toast("AEGIS RECHARGED! +1 SHIELD", false);
+        }
+    } else {
+        state.player.shield_regen_progress = 0.0;
+    }
+
     if state.mult_timer > 0.0 {
         state.mult_timer = (state.mult_timer - dt).max(0.0);
         state.combo_timer = state.mult_timer;
@@ -2255,6 +2283,15 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
     let spec = enemy_spec(kind);
     let to_player_angle = (state.player.pos - enemy_pos).angle();
     let overdrive_speed = if state.loadout.overdrive { 1.15 } else { 1.0 };
+    let early_round_boss = kind.is_boss() && state.wave <= 6;
+
+    // Early-round bosses (Wave <= 6) skip shooting on odd phases so players aren't overwhelmed
+    // by boss gunfire early on — stalking & pressuring instead of bullet-spamming!
+    if early_round_boss && !state.enemies[idx].pattern_phase.is_multiple_of(2) {
+        state.enemies[idx].pattern_phase = state.enemies[idx].pattern_phase.wrapping_add(1);
+        state.enemies[idx].fire_timer = 1.65;
+        return;
+    }
 
     // Procedurally mixed bosses rotate cleanly through their 2–3 combined BossTemplates!
     if let Some(tpl) = state.enemies[idx].boss_profile.as_ref().and_then(|p| {
@@ -2266,6 +2303,9 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
         }
     }) {
         fire_procedural_boss_template(state, idx, tpl, enemy_pos, to_player_angle, overdrive_speed);
+        if early_round_boss {
+            state.enemies[idx].fire_timer *= 2.15;
+        }
         return;
     }
 
@@ -2482,6 +2522,9 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
             }
             state.enemies[idx].pattern_phase = phase.wrapping_add(1);
         }
+    }
+    if early_round_boss {
+        state.enemies[idx].fire_timer *= 2.15;
     }
 }
 
@@ -2853,7 +2896,8 @@ fn damage_player(state: &mut GameState) {
 
     let prev_mult = state.score_mult;
     state.took_damage_this_wave = true;
-    state.player.invuln_timer = 1.25;
+    state.player.invuln_timer = 1.25 + state.player.bonus_invuln_secs;
+    state.player.shield_regen_progress = 0.0;
     state.damage_flash_timer = 0.28;
     state.shake_timer = 0.30;
     state.score_mult = 1.0;
@@ -2862,8 +2906,10 @@ fn damage_player(state: &mut GameState) {
     state.combo_timer = 0.0;
 
     let incoming = enemy_damage_for_time(state.elapsed);
+    let mut shield_broke = false;
     if state.player.shield > 0 {
         state.player.shield -= 1;
+        shield_broke = true;
         state.push_toast("SHIELD ABSORBED HIT! MULTIPLIER RESET!", false);
     } else {
         state.player.hp -= incoming;
@@ -2877,10 +2923,15 @@ fn damage_player(state: &mut GameState) {
         }
     }
 
+    let carapace_clear = if state.player.stack(PowerupKind::IronCarapace) > 0 && shield_broke {
+        7.5
+    } else {
+        0.0
+    };
     let clear_radius = if state.player.class == ClassId::Breacher {
         9.0
     } else {
-        3.2
+        3.2_f32.max(carapace_clear)
     };
     clear_enemy_bullets_within(state, state.player.pos, clear_radius);
     spawn_blood_splatter(state, state.player.pos, true);
@@ -2888,7 +2939,11 @@ fn damage_player(state: &mut GameState) {
         state,
         state.player.pos,
         ParticleKind::Shockwave,
-        [255, 72, 96],
+        if shield_broke {
+            [72, 224, 255]
+        } else {
+            [255, 72, 96]
+        },
         10,
     );
 
@@ -2944,7 +2999,7 @@ fn update_pickups(state: &mut GameState, dt: f32) {
 
 /// Collects a powerup under the **One Powerup Per Color Per Round** rule:
 /// - **First time claiming a rainbow color** this round: rolls 1 of the 30 catalog powerups for
-///   that color (210 total across the 7 rainbow colors), locks that color slot, applies its core
+///   that color (252 total across the 7 rainbow colors), locks that color slot, applies its core
 ///   archetype + unique catalog stat perks, and immediately shows its illustrated `CardShowcase`!
 /// - **Repeat color pickup**: does NOT grant a second powerup — instead boosts the live Score
 ///   Multiplier (respecting the early-hit timer), pulses the lantern, and displays a glowing
@@ -3041,6 +3096,7 @@ pub fn collect_pickup_one_per_color(state: &mut GameState, kind: PowerupKind, sc
 
     let color_name = color.name().to_uppercase();
     let card_num = usize::from(cp.id) + 1;
+    let total_cards = crate::domain::catalog::CATALOG_COUNT;
     state.active_card_popup = Some(CardShowcase {
         card: PowerupCard {
             kind: applied_kind,
@@ -3048,7 +3104,9 @@ pub fn collect_pickup_one_per_color(state: &mut GameState, kind: PowerupKind, sc
             title: cp.name.to_uppercase(),
             power_line: cp.power_line.clone(),
             light_line: cp.light_line.clone(),
-            bonus_tag: format!("{color_name} SLOT CLAIMED  |  #{card_num:03}/210  |  {mult:.2}x"),
+            bonus_tag: format!(
+                "{color_name} SLOT CLAIMED  |  #{card_num:03}/{total_cards}  |  {mult:.2}x"
+            ),
             scarcity_mult: mult,
         },
         color: Some(color),
@@ -3147,7 +3205,7 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
     } else {
         let bonus = (250.0 * mult).round() as u64;
         state.summary.score = state.summary.score.saturating_add(bonus);
-        if state.player.shield < 3 {
+        if state.player.shield < state.player.max_shield {
             state.player.shield += 1;
         }
         state.player.light_surge_timer = 3.0;
@@ -3161,7 +3219,7 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
         );
     }
     let burst_count = if kind.is_rare_light_relic() { 18 } else { 7 };
-    let burst_kind = if kind.is_rare_light_relic() {
+    let burst_kind = if kind.is_rare_light_relic() || kind.is_defense() {
         ParticleKind::HealNova
     } else if kind.is_fire() {
         ParticleKind::FlameEmber
@@ -3176,7 +3234,7 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
 fn heal_or_shield(state: &mut GameState) {
     if state.player.hp < state.player.max_hp {
         state.player.hp += 1;
-    } else if state.player.shield < 3 {
+    } else if state.player.shield < state.player.max_shield {
         state.player.shield += 1;
     }
 }

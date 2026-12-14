@@ -113,6 +113,13 @@ pub fn serialize_run(state: &GameState) -> String {
         state.player.bonus_homing,
         state.player.bonus_mult_gain_pct
     );
+    let player_defense = format!(
+        "{},{:.4},{:.4},{:.4}",
+        state.player.max_shield,
+        state.player.shield_regen_rate,
+        state.player.hp_regen_rate,
+        state.player.bonus_invuln_secs
+    );
 
     out.push_str(&format!(
         "version={RUN_SAVE_VERSION}\n\
@@ -141,6 +148,7 @@ pub fn serialize_run(state: &GameState) -> String {
          player_hp={}\n\
          player_max_hp={}\n\
          player_shield={}\n\
+         player_defense={player_defense}\n\
          player_light_radius={:.4}\n\
          player_light_intensity={:.4}\n\
          player_night_sight={:.4}\n\
@@ -259,6 +267,10 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     let mut player_hp: i32 = 5;
     let mut player_max_hp: i32 = 5;
     let mut player_shield: i32 = 0;
+    let mut player_max_shield: i32 = 3;
+    let mut player_shield_regen: f32 = 0.0;
+    let mut player_hp_regen: f32 = 0.0;
+    let mut player_bonus_invuln: f32 = 0.0;
     let mut player_light_radius: f32 = 4.3;
     let mut player_light_intensity: f32 = 0.85;
     let mut player_night_sight: f32 = 0.0;
@@ -364,8 +376,17 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
             "player_x" => player_x = parse_finite(key, val)?.clamp(0.6, ARENA_WIDTH - 0.6),
             "player_y" => player_y = parse_finite(key, val)?.clamp(0.6, ARENA_HEIGHT - 0.6),
             "player_hp" => player_hp = parse_num::<i32>(key, val)?.max(1),
-            "player_max_hp" => player_max_hp = parse_num::<i32>(key, val)?.max(1),
-            "player_shield" => player_shield = parse_num::<i32>(key, val)?.clamp(0, 3),
+            "player_max_hp" => player_max_hp = parse_num::<i32>(key, val)?.clamp(1, 14),
+            "player_shield" => player_shield = parse_num::<i32>(key, val)?.clamp(0, 6),
+            "player_defense" => {
+                let parts: Vec<&str> = val.split(',').collect();
+                if parts.len() == 4 {
+                    player_max_shield = parse_num::<i32>(key, parts[0].trim())?.clamp(3, 6);
+                    player_shield_regen = parse_finite(key, parts[1].trim())?.clamp(0.0, 0.35);
+                    player_hp_regen = parse_finite(key, parts[2].trim())?.clamp(0.0, 0.25);
+                    player_bonus_invuln = parse_finite(key, parts[3].trim())?.clamp(0.0, 1.5);
+                }
+            }
             "player_light_radius" => player_light_radius = parse_finite(key, val)?.clamp(2.0, 24.5),
             "player_light_intensity" => {
                 player_light_intensity = parse_finite(key, val)?.clamp(0.4, 2.5);
@@ -519,7 +540,13 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
         weapon,
         hp: player_hp.min(player_max_hp),
         max_hp: player_max_hp,
-        shield: player_shield,
+        shield: player_shield.min(player_max_shield),
+        max_shield: player_max_shield,
+        shield_regen_rate: player_shield_regen,
+        shield_regen_progress: 0.0,
+        hp_regen_rate: player_hp_regen,
+        hp_regen_progress: 0.0,
+        bonus_invuln_secs: player_bonus_invuln,
         invuln_timer: 1.0, // Brief grace period on load!
         fire_cooldown: player_fire_cooldown,
         focus_active: false,

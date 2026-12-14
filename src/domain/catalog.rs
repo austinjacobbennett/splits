@@ -1,4 +1,4 @@
-//! 210-Powerup Rainbow Catalog (30 distinct named powerups per each of the 7 rainbow colors).
+//! 252-Powerup Rainbow Catalog (36 distinct named powerups per each of the 7 rainbow colors).
 //!
 //! In a run, each of the 7 rainbow colors (`Red`, `Orange`, `Yellow`, `Green`, `Blue`, `Indigo`,
 //! `Violet`) can unlock **at most ONE powerup per round**; picking up another drop of a color you
@@ -6,9 +6,9 @@
 
 use crate::domain::types::{PowerupKind, PowerupRarity, RainbowColor, Rng};
 
-/// Total distinct powerups in the catalog (`30` per rainbow color × `7` colors = `210`).
-pub const CATALOG_COUNT: usize = 210;
-pub const POWERUPS_PER_COLOR: usize = 30;
+/// Total distinct powerups in the catalog (`36` per rainbow color × `7` colors = `252`).
+pub const CATALOG_COUNT: usize = 252;
+pub const POWERUPS_PER_COLOR: usize = 36;
 
 /// Additional stat modifiers applied uniquely by each catalog powerup on top of its core archetype.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -21,9 +21,14 @@ pub struct PowerMod {
     pub night_sight_bonus: f32,
     pub mult_gain_pct: f32,
     pub bonus_shield: i32,
+    pub bonus_max_shield: i32,
+    pub bonus_max_hp: i32,
+    pub bonus_heal: i32,
+    pub shield_regen_rate: f32,
+    pub hp_regen_rate: f32,
 }
 
-/// One of the 210 distinct collectible dungeon powerups.
+/// One of the 252 distinct collectible dungeon powerups.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogPowerup {
     pub id: u16,
@@ -56,13 +61,38 @@ macro_rules! pmod {
             night_sight_bonus: $ns,
             mult_gain_pct: $mg,
             bonus_shield: $sh,
+            bonus_max_shield: 0,
+            bonus_max_hp: 0,
+            bonus_heal: 0,
+            shield_regen_rate: 0.0,
+            hp_regen_rate: 0.0,
         }
     };
 }
 
-/// 10 distinct core dungeon powerup templates per color (combined with 3 distinct tier-variants each
-/// = 30 distinct named powerups per color × 7 colors = 210 unique powerups!).
-fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
+macro_rules! dmod {
+    ($mhp:expr, $heal:expr, $sh:expr, $msh:expr, $sreg:expr, $hreg:expr, $lr:expr, $mg:expr) => {
+        PowerMod {
+            damage_pct: 0.04,
+            fire_rate_pct: 0.0,
+            move_speed_pct: 0.03,
+            homing_bonus: 0.0,
+            light_radius_bonus: $lr,
+            night_sight_bonus: 0.0,
+            mult_gain_pct: $mg,
+            bonus_shield: $sh,
+            bonus_max_shield: $msh,
+            bonus_max_hp: $mhp,
+            bonus_heal: $heal,
+            shield_regen_rate: $sreg,
+            hp_regen_rate: $hreg,
+        }
+    };
+}
+
+/// 12 distinct core dungeon powerup templates per color (including 2 dedicated Health/Shield
+/// templates per color; combined with 3 distinct tier-variants each = 36 per color × 7 = 252!).
+fn color_templates(color: RainbowColor) -> [TemplateDef; 12] {
     match color {
         RainbowColor::Red => [
             TemplateDef {
@@ -144,6 +174,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 power_hint: "Massive carnage aura + huge lantern expansion",
                 light_hint: "VERY RARE: Enlarges crimson light circle +3.5m",
                 mods: pmod!(0.25, 0.08, 0.0, 0.0, 2.2, 0.04, 0.22, 1),
+            },
+            TemplateDef {
+                archetype: PowerupKind::VitalityHeart,
+                rarity: PowerupRarity::Common,
+                base_name: "Blood-Vessel Heart",
+                power_hint: "+2 Max HP, instant crimson heal & passive HP regen",
+                light_hint: "Warm ruby heartbeat widens lantern light",
+                mods: dmod!(2, 2, 0, 0, 0.0, 0.055, 0.7, 0.08),
+            },
+            TemplateDef {
+                archetype: PowerupKind::IronCarapace,
+                rarity: PowerupRarity::Common,
+                base_name: "Crimson Bulwark",
+                power_hint: "+1 Max HP, +2 Shields & defensive impact shockwave",
+                light_hint: "Glowing scarlet ward ring around survivor",
+                mods: dmod!(1, 1, 2, 1, 0.05, 0.0, 0.6, 0.10),
             },
         ],
         RainbowColor::Orange => [
@@ -227,6 +273,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 light_hint: "VERY RARE: Expands lantern circle +3.6m!",
                 mods: pmod!(0.20, 0.06, 0.04, 0.0, 2.5, 0.05, 0.20, 1),
             },
+            TemplateDef {
+                archetype: PowerupKind::IronCarapace,
+                rarity: PowerupRarity::Common,
+                base_name: "Forged Iron Carapace",
+                power_hint: "+2 Max HP, +1 Shield & extended post-hit i-frames",
+                light_hint: "Bright amber armor ward outlines player",
+                mods: dmod!(2, 2, 1, 1, 0.04, 0.0, 0.7, 0.08),
+            },
+            TemplateDef {
+                archetype: PowerupKind::AegisBastion,
+                rarity: PowerupRarity::Common,
+                base_name: "Hearth-Ward Aegis",
+                power_hint: "+2 Max Shield Cap, +2 Shields & auto-recharging barrier",
+                light_hint: "Warm orange-gold protective halo",
+                mods: dmod!(0, 0, 2, 2, 0.085, 0.0, 0.8, 0.10),
+            },
         ],
         RainbowColor::Yellow => [
             TemplateDef {
@@ -308,6 +370,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 power_hint: "+22% damage, +1 Shield & eternal dawn pulse",
                 light_hint: "MYTHIC RARE: Permanently brightens ENTIRE map!",
                 mods: pmod!(0.22, 0.10, 0.05, 0.0, 2.2, 0.16, 0.30, 1),
+            },
+            TemplateDef {
+                archetype: PowerupKind::AegisBastion,
+                rarity: PowerupRarity::Common,
+                base_name: "Capacitor Barrier",
+                power_hint: "+2 Max Shield Cap, +2 Shields & fast shield recharge",
+                light_hint: "Crackling golden energy barrier ring",
+                mods: dmod!(0, 0, 2, 2, 0.095, 0.0, 0.8, 0.10),
+            },
+            TemplateDef {
+                archetype: PowerupKind::VitalityHeart,
+                rarity: PowerupRarity::Common,
+                base_name: "Sun-Blood Elixir",
+                power_hint: "+2 Max HP, instant heal & bright golden life regen",
+                light_hint: "Warm sunlit vitality glow",
+                mods: dmod!(2, 2, 1, 0, 0.0, 0.06, 0.7, 0.08),
             },
         ],
         RainbowColor::Green => [
@@ -391,6 +469,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 light_hint: "VERY RARE: Lifts dungeon darkness map-wide!",
                 mods: pmod!(0.16, 0.06, 0.08, 0.0, 1.8, 0.14, 0.22, 1),
             },
+            TemplateDef {
+                archetype: PowerupKind::VitalityHeart,
+                rarity: PowerupRarity::Common,
+                base_name: "Verdant Life-Heart",
+                power_hint: "+3 Max HP, full vitality burst & fast HP regeneration",
+                light_hint: "Luminous emerald life-glow widens circle",
+                mods: dmod!(3, 3, 0, 0, 0.0, 0.075, 0.8, 0.08),
+            },
+            TemplateDef {
+                archetype: PowerupKind::IronCarapace,
+                rarity: PowerupRarity::Common,
+                base_name: "Moss-Plate Shell",
+                power_hint: "+1 Max HP, +2 Shields & thorn bullet-clearing pulse",
+                light_hint: "Bioluminescent jade barrier ring",
+                mods: dmod!(1, 1, 2, 1, 0.06, 0.0, 0.6, 0.10),
+            },
         ],
         RainbowColor::Blue => [
             TemplateDef {
@@ -472,6 +566,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 power_hint: "+1 Shield & massive wide sapphire illumination",
                 light_hint: "VERY RARE: Enlarges cool light ring +3.4m!",
                 mods: pmod!(0.16, 0.06, 0.06, 0.0, 2.4, 0.06, 0.22, 1),
+            },
+            TemplateDef {
+                archetype: PowerupKind::AegisBastion,
+                rarity: PowerupRarity::Common,
+                base_name: "Glacial Aegis Bastion",
+                power_hint: "+2 Max Shield Cap, +3 Shields & rapid auto-recharge",
+                light_hint: "Radiant cyan-blue shield shell glows clearly",
+                mods: dmod!(0, 0, 3, 2, 0.10, 0.0, 0.9, 0.10),
+            },
+            TemplateDef {
+                archetype: PowerupKind::IronCarapace,
+                rarity: PowerupRarity::Common,
+                base_name: "Frost-Plate Cuirass",
+                power_hint: "+2 Max HP, +1 Shield & longer icy invulnerability",
+                light_hint: "Crisp sapphire armor aura",
+                mods: dmod!(2, 2, 1, 1, 0.04, 0.0, 0.7, 0.08),
             },
         ],
         RainbowColor::Indigo => [
@@ -555,6 +665,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 light_hint: "MYTHIC RARE: Permanently illuminates ENTIRE map!",
                 mods: pmod!(0.20, 0.08, 0.06, 0.0, 2.0, 0.18, 0.28, 1),
             },
+            TemplateDef {
+                archetype: PowerupKind::AegisBastion,
+                rarity: PowerupRarity::Common,
+                base_name: "Astral Ward-Barrier",
+                power_hint: "+2 Max Shield Cap, +2 Shields & recharging star-ward",
+                light_hint: "Deep indigo barrier reveals nearby threats",
+                mods: dmod!(0, 0, 2, 2, 0.09, 0.0, 0.8, 0.12),
+            },
+            TemplateDef {
+                archetype: PowerupKind::VitalityHeart,
+                rarity: PowerupRarity::Common,
+                base_name: "Starlight Lifeblood",
+                power_hint: "+2 Max HP, instant +2 heal & steady astral regen",
+                light_hint: "Soft indigo vitality glow",
+                mods: dmod!(2, 2, 0, 0, 0.0, 0.06, 0.7, 0.10),
+            },
         ],
         RainbowColor::Violet => [
             TemplateDef {
@@ -637,6 +763,22 @@ fn color_templates(color: RainbowColor) -> [TemplateDef; 10] {
                 light_hint: "MYTHIC RARE: Brightens the ENTIRE dungeon map!",
                 mods: pmod!(0.22, 0.08, 0.06, 1.5, 2.2, 0.16, 0.30, 1),
             },
+            TemplateDef {
+                archetype: PowerupKind::AegisBastion,
+                rarity: PowerupRarity::Common,
+                base_name: "Soul-Barrier Mantle",
+                power_hint: "+2 Max Shield Cap, +2 Shields & ultraviolet recharge",
+                light_hint: "Luminous violet ward ring around player",
+                mods: dmod!(0, 0, 2, 2, 0.09, 0.0, 0.8, 0.12),
+            },
+            TemplateDef {
+                archetype: PowerupKind::VitalityHeart,
+                rarity: PowerupRarity::Common,
+                base_name: "Undying Heart-Relic",
+                power_hint: "+2 Max HP, +2 heal, +1 Shield & passive regen",
+                light_hint: "Pulsing amethyst heartlight",
+                mods: dmod!(2, 2, 1, 1, 0.04, 0.06, 0.7, 0.10),
+            },
         ],
     }
 }
@@ -648,7 +790,7 @@ const TIER_PREFIXES: [(&str, f32, f32); 3] = [
     ("Ancient", 1.55, 0.14),
 ];
 
-/// Returns the deterministic `CatalogPowerup` for global catalog `id` (`0..210`).
+/// Returns the deterministic `CatalogPowerup` for global catalog `id` (`0..252`).
 #[must_use]
 pub fn catalog_powerup(id: u16) -> CatalogPowerup {
     let idx = (usize::from(id)) % CATALOG_COUNT;
@@ -671,6 +813,16 @@ pub fn catalog_powerup(id: u16) -> CatalogPowerup {
         (r, _) => r,
     };
 
+    let tier_hp_bonus = if tpl.mods.bonus_max_hp > 0 && tier_idx == 2 {
+        1
+    } else {
+        0
+    };
+    let tier_sh_bonus = if tpl.mods.bonus_max_shield > 0 && tier_idx == 2 {
+        1
+    } else {
+        0
+    };
     let mods = PowerMod {
         damage_pct: tpl.mods.damage_pct * stat_scale,
         fire_rate_pct: tpl.mods.fire_rate_pct * stat_scale,
@@ -679,7 +831,12 @@ pub fn catalog_powerup(id: u16) -> CatalogPowerup {
         light_radius_bonus: tpl.mods.light_radius_bonus * stat_scale,
         night_sight_bonus: tpl.mods.night_sight_bonus * stat_scale,
         mult_gain_pct: tpl.mods.mult_gain_pct * stat_scale + mult_bonus,
-        bonus_shield: tpl.mods.bonus_shield,
+        bonus_shield: tpl.mods.bonus_shield + tier_sh_bonus,
+        bonus_max_shield: tpl.mods.bonus_max_shield + tier_sh_bonus,
+        bonus_max_hp: tpl.mods.bonus_max_hp + tier_hp_bonus,
+        bonus_heal: tpl.mods.bonus_heal + tier_hp_bonus,
+        shield_regen_rate: tpl.mods.shield_regen_rate * stat_scale,
+        hp_regen_rate: tpl.mods.hp_regen_rate * stat_scale,
     };
 
     let name = format!("{tier_prefix} {}", tpl.base_name);
@@ -692,6 +849,18 @@ pub fn catalog_powerup(id: u16) -> CatalogPowerup {
     }
     if mods.move_speed_pct > 0.01 {
         perks.push(format!("+{:.0}% SPD", mods.move_speed_pct * 100.0));
+    }
+    if mods.bonus_max_hp > 0 {
+        perks.push(format!("+{} MAX HP", mods.bonus_max_hp));
+    }
+    if mods.bonus_shield > 0 {
+        perks.push(format!("+{} SHIELD", mods.bonus_shield));
+    }
+    if mods.shield_regen_rate > 0.01 {
+        perks.push("SHIELD REGEN".to_string());
+    }
+    if mods.hp_regen_rate > 0.01 {
+        perks.push("HP REGEN".to_string());
     }
     if mods.mult_gain_pct > 0.01 {
         perks.push(format!("+{:.0}% MULT", mods.mult_gain_pct * 100.0));

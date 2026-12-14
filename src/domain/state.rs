@@ -137,6 +137,16 @@ pub struct Player {
     pub hp: i32,
     pub max_hp: i32,
     pub shield: i32,
+    /// Dynamic shield cap (starts at 3, grows up to 6 with Aegis/Carapace upgrades!).
+    pub max_shield: i32,
+    /// Passive shield recharge rate in shields/sec (e.g. `0.083` = 1 shield every 12s).
+    pub shield_regen_rate: f32,
+    pub shield_regen_progress: f32,
+    /// Passive HP regeneration rate in HP/sec (e.g. `0.055` = 1 HP every ~18s).
+    pub hp_regen_rate: f32,
+    pub hp_regen_progress: f32,
+    /// Extra post-hit invulnerability duration from Iron Carapace armor upgrades.
+    pub bonus_invuln_secs: f32,
     pub invuln_timer: f32,
     pub fire_cooldown: f32,
     pub focus_active: bool,
@@ -157,7 +167,7 @@ pub struct Player {
     pub powerups: [u8; PowerupKind::COUNT],
     /// Cumulative scarcity-weighted strength per powerup kind (affected by Master Drop Sheet).
     pub power_weights: [f32; PowerupKind::COUNT],
-    /// Cumulative stat perks from the 210-powerup rainbow catalog.
+    /// Cumulative stat perks from the 252-powerup rainbow catalog.
     pub bonus_dmg_pct: f32,
     pub bonus_rof_pct: f32,
     pub bonus_speed_pct: f32,
@@ -190,6 +200,12 @@ impl Player {
             hp: spec.max_hp,
             max_hp: spec.max_hp,
             shield: 0,
+            max_shield: 3,
+            shield_regen_rate: 0.0,
+            shield_regen_progress: 0.0,
+            hp_regen_rate: 0.0,
+            hp_regen_progress: 0.0,
+            bonus_invuln_secs: 0.0,
             invuln_timer: 0.0,
             fire_cooldown: 0.15,
             focus_active: false,
@@ -238,8 +254,24 @@ impl Player {
         self.light_radius =
             (self.light_radius + mods.light_radius_bonus * s).min(MAX_PLAYER_LIGHT_RADIUS);
         self.night_sight = (self.night_sight + mods.night_sight_bonus * s).min(0.65);
+        if mods.bonus_max_hp > 0 {
+            self.max_hp = (self.max_hp + mods.bonus_max_hp).min(14);
+        }
+        if mods.bonus_heal > 0 {
+            self.hp = (self.hp + mods.bonus_heal).min(self.max_hp);
+        }
+        if mods.bonus_max_shield > 0 {
+            self.max_shield = (self.max_shield + mods.bonus_max_shield).min(6);
+        }
         if mods.bonus_shield > 0 {
-            self.shield = (self.shield + mods.bonus_shield).min(3);
+            self.shield = (self.shield + mods.bonus_shield).min(self.max_shield);
+        }
+        if mods.shield_regen_rate > 0.0 {
+            self.shield_regen_rate =
+                (self.shield_regen_rate + mods.shield_regen_rate * s).min(0.35);
+        }
+        if mods.hp_regen_rate > 0.0 {
+            self.hp_regen_rate = (self.hp_regen_rate + mods.hp_regen_rate * s).min(0.25);
         }
     }
 
@@ -261,7 +293,7 @@ impl Player {
             // Warm golden-white dawn tint.
             self.lantern_rgb = [255, 246, 210];
         }
-        // Apply light-axis upgrades scaled by the drop's Master Sheet scarcity multiplier!
+        // Apply light-axis & survivability upgrades scaled by Master Sheet scarcity multiplier!
         match kind {
             PowerupKind::CrimsonPower => {
                 self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(15.5);
@@ -319,7 +351,7 @@ impl Player {
                     (self.light_radius + 2.0 * scarcity_mult).min(MAX_PLAYER_LIGHT_RADIUS);
                 self.light_intensity = (self.light_intensity + 0.25 * scarcity_mult).min(2.35);
                 self.light_surge_timer = self.light_surge_timer.max(6.0);
-                if self.shield < 3 {
+                if self.shield < self.max_shield {
                     self.shield += 1;
                 }
             }
@@ -358,6 +390,26 @@ impl Player {
             PowerupKind::RailSlug => {
                 self.light_intensity = (self.light_intensity + 0.18 * scarcity_mult).min(2.20);
                 self.light_radius = (self.light_radius + 0.90 * scarcity_mult).min(17.0);
+            }
+            PowerupKind::VitalityHeart => {
+                self.max_hp = (self.max_hp + 2).min(14);
+                self.hp = (self.hp + 2).min(self.max_hp);
+                self.hp_regen_rate = (self.hp_regen_rate + 0.055 * scarcity_mult).min(0.25);
+                self.light_radius = (self.light_radius + 0.70 * scarcity_mult).min(16.5);
+            }
+            PowerupKind::AegisBastion => {
+                self.max_shield = (self.max_shield + 2).min(6);
+                self.shield = (self.shield + 2).min(self.max_shield);
+                self.shield_regen_rate = (self.shield_regen_rate + 0.085 * scarcity_mult).min(0.35);
+                self.light_radius = (self.light_radius + 0.80 * scarcity_mult).min(16.5);
+            }
+            PowerupKind::IronCarapace => {
+                self.max_hp = (self.max_hp + 1).min(14);
+                self.hp = (self.hp + 1).min(self.max_hp);
+                self.max_shield = (self.max_shield + 1).min(6);
+                self.shield = (self.shield + 1).min(self.max_shield);
+                self.bonus_invuln_secs = (self.bonus_invuln_secs + 0.45 * scarcity_mult).min(1.5);
+                self.light_radius = (self.light_radius + 0.60 * scarcity_mult).min(16.5);
             }
         }
     }
@@ -635,7 +687,7 @@ pub struct GameState {
     /// per round, auto-displays its illustrated Powerup Card on-screen without freezing combat,
     /// and turns any repeat color pickup into a live Score Multiplier boost!
     pub one_per_color_mode: bool,
-    /// Catalog powerup ID (`0..210`) claimed for each of the 7 rainbow colors (`Red..Violet`) this round.
+    /// Catalog powerup ID (`0..252`) claimed for each of the 7 rainbow colors (`Red..Violet`) this round.
     pub claimed_color_powerups: [Option<u16>; 7],
     /// Non-blocking illustrated Powerup Card currently displayed on screen after a pickup.
     pub active_card_popup: Option<CardShowcase>,
@@ -954,6 +1006,7 @@ impl GameState {
             _ if kind.is_tracking() => &["LOCK-ON", "HOMING", "SMART", "PREDATOR", "TARGETING"],
             _ if kind.is_movement() => &["PHANTOM", "KINETIC", "HYPER", "PHASE", "SLIPSTREAM"],
             _ if kind.is_firearm() => &["TACTICAL", "BALLISTIC", "HEAVY", "MAGNUM", "OVERBORE"],
+            _ if kind.is_defense() => &["BASTION", "AEGIS", "TITAN", "VITAL", "IRONCLAD"],
             PowerupRarity::Uncommon => &["SUPERCHARGED", "VOLATILE", "RADIANT", "ARCANE"],
             PowerupRarity::Common => &["PRISMATIC", "VIVID", "CHARGED", "LUMINOUS", "ARCANE"],
         };
@@ -962,24 +1015,29 @@ impl GameState {
         let mult = (base_mult * roll_variance).clamp(0.55, 2.20);
         let next_lvl = (self.player.stack(kind) + 1).min(PowerupKind::MAX_STACK);
         let bonus_tag = match kind {
-            PowerupKind::SolarCrown => format!("+3.2m LIGHT CIRCLE  •  {mult:.2}x"),
-            PowerupKind::Dawnbreaker => format!("BRIGHTENS ENTIRE MAP  •  {mult:.2}x"),
-            PowerupKind::BloodScythe => format!("LV.{next_lvl} BLADES + BLEED  •  {mult:.2}x"),
-            PowerupKind::SawVolley => format!("LV.{next_lvl} SAW BURST  •  {mult:.2}x"),
-            PowerupKind::HellfireNapalm => format!("LV.{next_lvl} FIRE POOLS  •  {mult:.2}x"),
-            PowerupKind::EmberNova => format!("LV.{next_lvl} FLAME NOVA  •  {mult:.2}x"),
-            PowerupKind::SeekerSwarm => format!("LV.{next_lvl} HOMING MISSILES  •  {mult:.2}x"),
-            PowerupKind::TargetLock => format!("LV.{next_lvl} LASER + CRITS  •  {mult:.2}x"),
-            PowerupKind::EchoDrones => format!("LV.{next_lvl} AUTONOMOUS DRONE  •  {mult:.2}x"),
-            PowerupKind::PhantomStride => format!("LV.{next_lvl} +14% SPEED  •  {mult:.2}x"),
-            PowerupKind::BlinkDash => format!("LV.{next_lvl} [E/RMB] BLINK  •  {mult:.2}x"),
-            PowerupKind::SlipstreamWake => format!("LV.{next_lvl} FIRE WAKE + SPD  •  {mult:.2}x"),
-            PowerupKind::HollowPoint => format!("LV.{next_lvl} +32% BALLISTICS  •  {mult:.2}x"),
-            PowerupKind::GatlingBarrel => format!("LV.{next_lvl} +28% ROTARY ROF  •  {mult:.2}x"),
-            PowerupKind::BuckshotChoke => format!("LV.{next_lvl} SHOTGUN BLAST  •  {mult:.2}x"),
-            PowerupKind::RailSlug => format!("LV.{next_lvl} HYPERSONIC RAIL  •  {mult:.2}x"),
-            PowerupKind::PrismMedkit => format!("INSTANT HEAL + FLASH  •  {mult:.2}x"),
-            _ => format!("LV.{next_lvl}  •  SCARCITY {mult:.2}x"),
+            PowerupKind::SolarCrown => format!("+3.2m LIGHT CIRCLE  |  {mult:.2}x"),
+            PowerupKind::Dawnbreaker => format!("BRIGHTENS ENTIRE MAP  |  {mult:.2}x"),
+            PowerupKind::BloodScythe => format!("LV.{next_lvl} BLADES + BLEED  |  {mult:.2}x"),
+            PowerupKind::SawVolley => format!("LV.{next_lvl} SAW BURST  |  {mult:.2}x"),
+            PowerupKind::HellfireNapalm => format!("LV.{next_lvl} FIRE POOLS  |  {mult:.2}x"),
+            PowerupKind::EmberNova => format!("LV.{next_lvl} FLAME NOVA  |  {mult:.2}x"),
+            PowerupKind::SeekerSwarm => format!("LV.{next_lvl} HOMING MISSILES  |  {mult:.2}x"),
+            PowerupKind::TargetLock => format!("LV.{next_lvl} LASER + CRITS  |  {mult:.2}x"),
+            PowerupKind::EchoDrones => format!("LV.{next_lvl} AUTONOMOUS DRONE  |  {mult:.2}x"),
+            PowerupKind::PhantomStride => format!("LV.{next_lvl} +14% SPEED  |  {mult:.2}x"),
+            PowerupKind::BlinkDash => format!("LV.{next_lvl} [E/RMB] BLINK  |  {mult:.2}x"),
+            PowerupKind::SlipstreamWake => format!("LV.{next_lvl} FIRE WAKE + SPD  |  {mult:.2}x"),
+            PowerupKind::HollowPoint => format!("LV.{next_lvl} +32% BALLISTICS  |  {mult:.2}x"),
+            PowerupKind::GatlingBarrel => format!("LV.{next_lvl} +28% ROTARY ROF  |  {mult:.2}x"),
+            PowerupKind::BuckshotChoke => format!("LV.{next_lvl} SHOTGUN BLAST  |  {mult:.2}x"),
+            PowerupKind::RailSlug => format!("LV.{next_lvl} HYPERSONIC RAIL  |  {mult:.2}x"),
+            PowerupKind::VitalityHeart => format!("LV.{next_lvl} +2 MAX HP + REGEN  |  {mult:.2}x"),
+            PowerupKind::AegisBastion => {
+                format!("LV.{next_lvl} +2 SHIELD + RECHARGE  |  {mult:.2}x")
+            }
+            PowerupKind::IronCarapace => format!("LV.{next_lvl} +1 HP/SHD + ARMOR  |  {mult:.2}x"),
+            PowerupKind::PrismMedkit => format!("INSTANT HEAL + FLASH  |  {mult:.2}x"),
+            _ => format!("LV.{next_lvl}  |  SCARCITY {mult:.2}x"),
         };
         PowerupCard {
             kind,

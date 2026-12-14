@@ -85,26 +85,32 @@ pub fn wave_spawn_count(wave: u32, overdrive: bool) -> u32 {
     }
 }
 
-/// Wave HP multiplier: very easy on Wave 1 (`0.68x`) & Wave 2 (`0.88x`), then exponential (`1.24x`/wave).
+/// Wave HP multiplier: tougher early zombies on Wave 1 (`1.05x`) & Wave 2 (`1.30x`),
+/// then exponential (`1.24x`/wave) so early undead take sustained fire instead of popping instantly.
 #[must_use]
 pub fn wave_hp_multiplier(wave: u32) -> f32 {
     match wave {
-        0 | 1 => 0.68,
-        2 => 0.88,
-        w => 1.24_f32.powi((w - 2).min(14) as i32),
+        0 | 1 => 1.05,
+        2 => 1.30,
+        w => 1.30 * 1.24_f32.powi((w - 2).min(14) as i32),
     }
 }
 
-/// Progressive boss introduction: none on Waves 1–2, Marrow King on Wave 3,
-/// Cinder Butcher on Wave 5, Crimson Archon on Wave 7, then cycling bosses every wave from Wave 8+.
+/// Progressive boss introduction with fewer bosses in early rounds:
+/// - Waves 1–3: pure escalating zombie waves (no bosses shooting back early!)
+/// - Wave 4: Marrow King (first early boss, reduced early gunfire)
+/// - Wave 7: Cinder Butcher
+/// - Wave 10: Crimson Archon
+/// - Wave 12+: cycling bosses every 2 waves (12, 14, 16, ...)
 #[must_use]
 pub const fn boss_for_wave(wave: u32) -> Option<EnemyKind> {
     match wave {
-        0..=2 | 4 | 6 => None,
-        3 => Some(EnemyKind::BossMarrowKing),
-        5 => Some(EnemyKind::BossPyreJuggernaut),
-        7 => Some(EnemyKind::BossPlagueArchon),
-        w => match (w - 8) % 3 {
+        0..=3 | 5 | 6 | 8 | 9 | 11 => None,
+        4 => Some(EnemyKind::BossMarrowKing),
+        7 => Some(EnemyKind::BossPyreJuggernaut),
+        10 => Some(EnemyKind::BossPlagueArchon),
+        w if !w.is_multiple_of(2) => None,
+        w => match ((w - 12) / 2) % 3 {
             0 => Some(EnemyKind::BossMarrowKing),
             1 => Some(EnemyKind::BossPyreJuggernaut),
             _ => Some(EnemyKind::BossPlagueArchon),
@@ -647,6 +653,42 @@ pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
             env_summary: "Freezes Water & overcharges Prisms along the beam",
             drop_weight: 9,
         },
+        PowerupKind::VitalityHeart => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Common,
+            badge: "VIT",
+            color_label: "HEALTH",
+            name: "Vitality Heart",
+            power_summary: "+2 Max HP, instant +2 heal & steady passive HP regen!",
+            light_summary: "Warm emerald life-glow widens your lantern (+0.7m)",
+            zombie_summary: "Outlasts relentless early zombie swarms & toxic bile",
+            env_summary: "Blooms nearby Moss Groves into healing spore light",
+            drop_weight: 16,
+        },
+        PowerupKind::AegisBastion => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Common,
+            badge: "AEG",
+            color_label: "SHIELD",
+            name: "Aegis Bastion",
+            power_summary: "+2 Max Shield Cap, +2 Shields & auto-recharging barrier!",
+            light_summary: "Radiant cyan shield halo outlines your survivor (+0.8m)",
+            zombie_summary: "Absorbs bullet hits & regenerates a fresh shield every 12s",
+            env_summary: "Freezes Water pools into glowing ice mirrors",
+            drop_weight: 16,
+        },
+        PowerupKind::IronCarapace => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Uncommon,
+            badge: "ARM",
+            color_label: "ARMOR",
+            name: "Iron Carapace",
+            power_summary: "+1 Max HP, +1 Shield, +0.45s i-frames & shield-break blast!",
+            light_summary: "Gilded amber ward pulse flashes brightly on impact (+0.6m)",
+            zombie_summary: "Knocks away bullets whenever your armor or shield takes a hit",
+            env_summary: "Ignites nearby Braziers & Tar with kinetic sparks",
+            drop_weight: 13,
+        },
     }
 }
 
@@ -683,11 +725,11 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
         EnemyKind::Shambler => EnemySpec {
             kind,
             name: "Shambler",
-            base_hp: 24.0,
+            base_hp: 44.0,
             speed: 4.1,
             radius: 0.68,
             score: 25,
-            drop_chance: 0.22,
+            drop_chance: 0.24,
             fire_cooldown: 999.0,
             torch_radius: 3.1,
             torch_rgb: [255, 148, 52],
@@ -695,23 +737,23 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
         EnemyKind::Spitter => EnemySpec {
             kind,
             name: "Acid Spitter",
-            base_hp: 34.0,
+            base_hp: 58.0,
             speed: 3.4,
             radius: 0.68,
             score: 45,
-            drop_chance: 0.30,
-            fire_cooldown: 2.3,
+            drop_chance: 0.32,
+            fire_cooldown: 2.5,
             torch_radius: 3.3,
             torch_rgb: [192, 245, 76],
         },
         EnemyKind::Bloater => EnemySpec {
             kind,
             name: "Bloater",
-            base_hp: 62.0,
+            base_hp: 92.0,
             speed: 2.6,
             radius: 0.85,
             score: 65,
-            drop_chance: 0.40,
+            drop_chance: 0.42,
             fire_cooldown: 999.0,
             torch_radius: 3.7,
             torch_rgb: [224, 118, 255],
@@ -719,24 +761,24 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
         EnemyKind::Screamer => EnemySpec {
             kind,
             name: "Screamer",
-            base_hp: 46.0,
+            base_hp: 68.0,
             speed: 4.2,
             radius: 0.68,
             score: 75,
             drop_chance: 0.38,
-            fire_cooldown: 1.15,
+            fire_cooldown: 1.25,
             torch_radius: 3.4,
             torch_rgb: [255, 92, 186],
         },
         EnemyKind::NecroTurret => EnemySpec {
             kind,
             name: "Necro-Turret",
-            base_hp: 135.0,
+            base_hp: 165.0,
             speed: 1.6,
             radius: 0.95,
             score: 180,
             drop_chance: 0.90,
-            fire_cooldown: 1.30,
+            fire_cooldown: 1.40,
             torch_radius: 4.4,
             torch_rgb: [255, 118, 64],
         },

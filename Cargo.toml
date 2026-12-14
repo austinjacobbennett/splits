@@ -1,8 +1,8 @@
 [package]
 name = "splits"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
-description = "SPLITS — a 32-bit dungeon roguelike bullet-hell zombie shooter with 210 rainbow powerup cards, procedural bosses, and chiptune audio"
+description = "SPLITS — a 32-bit dungeon roguelike bullet-hell zombie shooter with 252 rainbow powerup cards, procedural bosses, and chiptune audio"
 license = "MIT"
 build = "build.rs"
 
