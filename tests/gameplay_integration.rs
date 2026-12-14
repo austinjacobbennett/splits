@@ -398,7 +398,9 @@ fn bloater_death_spawns_radial_bullet_ring_and_graze_rewards_close_dodges() {
         },
     );
     assert_eq!(state.summary.grazes, 1);
-    assert_eq!(state.summary.score - score_before, 30);
+    let expected_graze = (30.0 * state.score_mult).round() as u64;
+    assert_eq!(state.summary.score - score_before, expected_graze);
+    assert!(expected_graze > 30);
     assert!(state.player.focus_active);
 }
 
@@ -1279,4 +1281,296 @@ fn exponential_waves_easy_start_and_three_progressive_boss_types() {
     engine::step(&mut state, FIXED_DT, MoveInput::default());
     assert!(!state.enemy_bullets.is_empty());
     assert!(state.active_boss().is_some());
+}
+
+#[test]
+fn tracking_movement_and_firearm_powerups_and_cards_work_as_designed() {
+    use splits::domain::engine::trigger_blink_dash;
+
+    let new_ten = [
+        PowerupKind::SeekerSwarm,
+        PowerupKind::TargetLock,
+        PowerupKind::EchoDrones,
+        PowerupKind::PhantomStride,
+        PowerupKind::BlinkDash,
+        PowerupKind::SlipstreamWake,
+        PowerupKind::HollowPoint,
+        PowerupKind::GatlingBarrel,
+        PowerupKind::BuckshotChoke,
+        PowerupKind::RailSlug,
+    ];
+
+    // 1. Every new powerup roundtrips its key and builds an illustrated PowerupCard cleanly.
+    let mut card_state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 616, 0);
+    for kind in new_ten {
+        assert_eq!(PowerupKind::from_key(kind.key()), Some(kind));
+        let card = card_state.build_powerup_card(kind, 1.15);
+        assert_eq!(card.kind, kind);
+        assert!(!card.title.is_empty());
+        assert!(!card.power_line.is_empty());
+        assert!(!card.light_line.is_empty());
+        assert!(!card.bonus_tag.is_empty());
+    }
+
+    // 2. Movement powers: PhantomStride + SlipstreamWake boost speed & leave blazing fire wake,
+    //    while BlinkDash teleports with i-frames, clears enemy bullets, and respects cooldown!
+    let mut base = GameState::new(Loadout::default_for_class(ClassId::Ranger), 701, 0);
+    let mut fast = GameState::new(Loadout::default_for_class(ClassId::Ranger), 701, 0);
+    base.wave_spawns_remaining = 0;
+    fast.wave_spawns_remaining = 0;
+    apply_powerup(&mut fast, PowerupKind::PhantomStride);
+    apply_powerup(&mut fast, PowerupKind::SlipstreamWake);
+    apply_powerup(&mut fast, PowerupKind::BlinkDash);
+    fast.player.wake_timer = 0.01;
+
+    let run_right = MoveInput {
+        move_x: 1.0,
+        move_y: 0.0,
+        focus: false,
+    };
+    for _ in 0..10 {
+        engine::step(&mut base, FIXED_DT, run_right);
+        engine::step(&mut fast, FIXED_DT, run_right);
+    }
+    assert!(
+        fast.player.pos.x > base.player.pos.x + 1.0,
+        "PhantomStride + SlipstreamWake must move noticeably faster"
+    );
+    assert!(
+        !fast.fire_patches.is_empty(),
+        "SlipstreamWake must ignite fire patches behind a running player"
+    );
+
+    // Blink Dash teleports forward, clears bullets at arrival, grants i-frames, and prevents spam.
+    let before_blink = fast.player.pos;
+    fast.enemy_bullets.push(EnemyBullet {
+        pos: before_blink + Vec2::new(7.0, 0.0),
+        vel: Vec2::ZERO,
+        radius: 0.3,
+        lifetime: 3.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    assert!(trigger_blink_dash(&mut fast));
+    assert!(fast.player.pos.x > before_blink.x + 5.0);
+    assert!(fast.player.invuln_timer >= 0.40);
+    assert!(fast.player.dash_cooldown > 1.0);
+    assert!(
+        fast.enemy_bullets.is_empty(),
+        "BlinkDash shockwave must clear enemy bullets at arrival"
+    );
+    assert!(
+        !trigger_blink_dash(&mut fast),
+        "BlinkDash must not double-trigger during cooldown"
+    );
+
+    // 3. Tracking & Firearm powers: TargetLock laser, SeekerSwarm missiles, EchoDrones,
+    //    HollowPoint, GatlingBarrel, BuckshotChoke (3rd shot), and RailSlug!
+    let mut combat = GameState::new(Loadout::default_for_class(ClassId::Ranger), 702, 0);
+    combat.wave_spawns_remaining = 0;
+    for kind in [
+        PowerupKind::TargetLock,
+        PowerupKind::SeekerSwarm,
+        PowerupKind::EchoDrones,
+        PowerupKind::HollowPoint,
+        PowerupKind::GatlingBarrel,
+        PowerupKind::BuckshotChoke,
+        PowerupKind::RailSlug,
+    ] {
+        apply_powerup(&mut combat, kind);
+    }
+    combat.player.seeker_timer = 0.01;
+    combat.player.rail_timer = 0.01;
+    combat.player.shot_counter = 2; // Next volley is #3 -> triggers BuckshotChoke!
+    combat.player.fire_cooldown = 0.0;
+    let target_pos = combat.player.pos + Vec2::new(10.0, 0.0);
+    spawn_enemy(&mut combat, EnemyKind::BossMarrowKing, Some(target_pos));
+
+    let boss_hp_before = combat.enemies[0].hp;
+    let mut saw_missile = false;
+    let mut saw_rail = false;
+    let mut saw_buckshot = false;
+    let mut saw_homing = false;
+    for _ in 0..16 {
+        engine::step(&mut combat, FIXED_DT, MoveInput::default());
+        saw_missile |= combat.player_bullets.iter().any(|b| b.is_missile);
+        saw_rail |= combat.player_bullets.iter().any(|b| b.is_rail);
+        saw_buckshot |= combat
+            .player_bullets
+            .iter()
+            .any(|b| b.weapon == WeaponId::Scattergun);
+        saw_homing |= combat.player_bullets.iter().any(|b| b.homing > 3.0);
+    }
+
+    assert!(
+        combat.player.locked_target_pos.is_some(),
+        "TargetLock must paint nearest zombie with laser lock"
+    );
+    assert_eq!(
+        combat.drones.len(),
+        1,
+        "EchoDrones must deploy autonomous drone"
+    );
+    assert!(saw_missile, "SeekerSwarm must launch homing micro-missiles");
+    assert!(
+        saw_rail,
+        "RailSlug must fire hypersonic high-pierce rail slugs"
+    );
+    assert!(
+        saw_buckshot,
+        "BuckshotChoke must erupt a shotgun volley on every 3rd shot"
+    );
+    assert!(saw_homing, "TargetLock must grant strong bullet homing");
+    assert!(
+        combat.enemies[0].hp < boss_hp_before - 100.0,
+        "combined firearms & tracking weapons should deal heavy damage to boss"
+    );
+}
+
+#[test]
+fn procedural_bosses_mix_ten_templates_based_on_ledger_and_terrain_with_unique_names() {
+    use splits::domain::boss_gen::{generate_procedural_boss, BossTemplate};
+    use splits::domain::engine::spawn_procedural_boss;
+    use splits::domain::profile::DropLedger;
+    use splits::domain::types::Rng;
+    use std::collections::HashSet;
+
+    assert_eq!(BossTemplate::ALL.len(), 10);
+
+    // 1. Wave 3 mixes 2 distinct templates; Wave 7 mixes 3 distinct templates!
+    let mut fire_ledger = DropLedger::default();
+    for _ in 0..25 {
+        fire_ledger.record_drop(PowerupKind::HellfireNapalm);
+    }
+    let mut blade_ledger = DropLedger::default();
+    for _ in 0..25 {
+        blade_ledger.record_drop(PowerupKind::BloodScythe);
+    }
+
+    let mut rng_w3 = Rng::new(12345);
+    let b_w3 = generate_procedural_boss(&mut rng_w3, BiomeKind::AshenBog, &fire_ledger, 3);
+    assert_eq!(b_w3.templates.len(), 2);
+    assert_ne!(b_w3.templates[0], b_w3.templates[1]);
+    assert!(b_w3.ledger_trait.contains("FLAME-TEMPERED"));
+    assert!(b_w3.subtitle.contains("CINDER") || b_w3.subtitle.contains("TAR"));
+
+    let mut rng_w7 = Rng::new(12345);
+    let b_w7 = generate_procedural_boss(&mut rng_w7, BiomeKind::CrystalOssuary, &blade_ledger, 7);
+    assert_eq!(b_w7.templates.len(), 3);
+    let uniq: HashSet<BossTemplate> = b_w7.templates.iter().copied().collect();
+    assert_eq!(uniq.len(), 3);
+    assert!(b_w7.ledger_trait.contains("BLADE-SCARRED"));
+    assert!(b_w7.subtitle.contains("SPIRE") || b_w7.subtitle.contains("OSSUARY"));
+
+    // 2. Across varied seeds & biomes, generator produces diverse procedural names & all 10 templates appear!
+    let mut seen_names = HashSet::new();
+    let mut seen_templates = HashSet::new();
+    for i in 0..60u64 {
+        let biome = BiomeKind::ALL[(i as usize) % BiomeKind::ALL.len()];
+        let mut r = Rng::new(1000 + i * 7919);
+        let prof = generate_procedural_boss(&mut r, biome, &fire_ledger, 7);
+        seen_names.insert(prof.name.clone());
+        for &t in &prof.templates {
+            seen_templates.insert(t);
+        }
+    }
+    assert!(
+        seen_names.len() >= 25,
+        "expected rich procedural name variety, got {}",
+        seen_names.len()
+    );
+    assert_eq!(
+        seen_templates.len(),
+        10,
+        "all 10 boss templates should be reachable across procedural combinations"
+    );
+
+    // 3. Execute EVERY ONE of the 10 BossTemplates live in engine::step cleanly!
+    for &tpl in &BossTemplate::ALL {
+        let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 999, 0);
+        state.wave = 7;
+        state.wave_spawns_remaining = 0;
+        let bpos = state.player.pos + Vec2::new(8.0, 0.0);
+        let mut prof = spawn_procedural_boss(&mut state, Some(bpos));
+        prof.templates = vec![tpl];
+        state.enemies[0].boss_profile = Some(prof);
+        state.enemies[0].fire_timer = 0.01;
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+        assert!(
+            !state.enemy_bullets.is_empty(),
+            "BossTemplate::{tpl:?} must fire enemy bullets"
+        );
+        assert!(
+            state.enemies[0].pos.x.is_finite() && state.enemies[0].pos.y.is_finite(),
+            "BossTemplate::{tpl:?} must stay at valid finite coordinates"
+        );
+    }
+}
+
+#[test]
+fn high_score_early_hit_multiplier_timer_and_reset_on_hit_behave_accurately() {
+    use splits::domain::engine::register_multiplier_hit;
+    use splits::domain::save_slot::{parse_run, serialize_run};
+
+    // 1. Early-hit escalation: hitting while timer is near full boosts multiplier MUCH more than late!
+    let mut early_state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 404, 0);
+    let mut late_state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 404, 0);
+    early_state.score_mult = 1.5;
+    late_state.score_mult = 1.5;
+    early_state.mult_timer = early_state.mult_timer_max * 0.95;
+    late_state.mult_timer = late_state.mult_timer_max * 0.10;
+
+    let early_delta = register_multiplier_hit(&mut early_state, 0.50);
+    let late_delta = register_multiplier_hit(&mut late_state, 0.50);
+    assert!(
+        early_delta > late_delta * 3.0,
+        "hitting early ({early_delta:.3}) must scale dramatically higher than hitting late ({late_delta:.3})"
+    );
+    assert!(early_state.score_mult > late_state.score_mult);
+    assert_eq!(early_state.mult_timer, early_state.mult_timer_max);
+
+    // 2. Live High Score counter stays at floor until beaten, then rises live!
+    early_state.high_score_floor = 500;
+    early_state.summary.score = 120;
+    assert_eq!(early_state.displayed_high_score(), 500);
+    early_state.summary.score = 840;
+    assert_eq!(early_state.displayed_high_score(), 840);
+
+    // 3. Save/load preserves score_mult and mult_timer!
+    let snap = serialize_run(&early_state);
+    let loaded = match parse_run(&snap) {
+        Ok(s) => s,
+        Err(err) => panic!("expected valid snapshot, got {err}"),
+    };
+    assert!((loaded.score_mult - early_state.score_mult).abs() < 0.01);
+    assert!((loaded.mult_timer - early_state.mult_timer).abs() < 0.01);
+
+    // 4. Getting hit IMMEDIATELY resets multiplier & timer to 1.0x / 0.0s!
+    early_state.wave_spawns_remaining = 0;
+    early_state.player.invuln_timer = 0.0;
+    assert!(early_state.score_mult > 2.5);
+    early_state.enemy_bullets.push(EnemyBullet {
+        pos: early_state.player.pos,
+        vel: Vec2::ZERO,
+        radius: 0.35,
+        lifetime: 2.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    engine::step(&mut early_state, FIXED_DT, MoveInput::default());
+    assert_eq!(
+        early_state.score_mult, 1.0,
+        "taking a hit must immediately reset score_mult to 1.0"
+    );
+    assert_eq!(early_state.mult_timer, 0.0);
+    assert_eq!(early_state.combo, 1);
+
+    // 5. Letting the timer expire cleanly resets score_mult to 1.0!
+    late_state.wave_spawns_remaining = 0;
+    late_state.mult_timer = 0.05;
+    for _ in 0..5 {
+        engine::step(&mut late_state, FIXED_DT, MoveInput::default());
+    }
+    assert_eq!(late_state.score_mult, 1.0);
+    assert_eq!(late_state.mult_timer, 0.0);
 }

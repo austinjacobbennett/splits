@@ -1,5 +1,6 @@
 //! Runtime entity state, dynamic lighting sources, and reactive environment features for SPLITS.
 
+use crate::domain::boss_gen::ProceduralBossProfile;
 use crate::domain::config::{
     boss_for_wave, class_spec, powerup_spec, wave_spawn_count, ARENA_HEIGHT, ARENA_WIDTH,
     BASE_PLAYER_LIGHT_RADIUS, MAX_PLAYER_LIGHT_RADIUS,
@@ -73,6 +74,15 @@ pub struct FirePatch {
     pub hurts_player: bool,
 }
 
+/// Autonomous hunter-seeker drone spawned by the `EchoDrones` tracking powerup.
+#[derive(Debug, Clone, Copy)]
+pub struct Drone {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub fire_timer: f32,
+    pub orbit_phase: f32,
+}
+
 /// Randomly generated illustrated Powerup Card presented in the 3-card draft overlay.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PowerupCard {
@@ -102,6 +112,14 @@ pub struct Player {
     pub blade_angle: f32,
     pub saw_volley_timer: f32,
     pub ember_nova_timer: f32,
+    pub dash_cooldown: f32,
+    pub dash_flash_timer: f32,
+    pub seeker_timer: f32,
+    pub rail_timer: f32,
+    pub wake_timer: f32,
+    pub shot_counter: u32,
+    /// World position of the nearest zombie locked by `TargetLock` optics (for laser sight rendering).
+    pub locked_target_pos: Option<Vec2>,
     pub vamp_kill_counter: u32,
     /// Discrete stack count (0..=5) per powerup kind.
     pub powerups: [u8; PowerupKind::COUNT],
@@ -113,7 +131,7 @@ pub struct Player {
     pub light_intensity: f32,
     /// Global shadow lift / night-sight from Indigo & Dawnbreaker relics (`0.0..=0.62`).
     pub night_sight: f32,
-    /// Temporary light surge from Violet kills/grazes, Prismatic Medkit, or Dawnbreaker.
+    /// Temporary light surge from Violet kills/grazes, Prismatic Medkit, Blink Dash, or Dawnbreaker.
     pub light_surge_timer: f32,
     /// Active tint of the player's lantern (warm amber at start, shifts with rainbow pickups).
     pub lantern_rgb: [u8; 3],
@@ -141,6 +159,13 @@ impl Player {
             blade_angle: 0.0,
             saw_volley_timer: 1.5,
             ember_nova_timer: 2.2,
+            dash_cooldown: 0.0,
+            dash_flash_timer: 0.0,
+            seeker_timer: 1.4,
+            rail_timer: 2.4,
+            wake_timer: 0.25,
+            shot_counter: 0,
+            locked_target_pos: None,
             vamp_kill_counter: 0,
             powerups: [0u8; PowerupKind::COUNT],
             power_weights: [0.0; PowerupKind::COUNT],
@@ -238,6 +263,42 @@ impl Player {
                 if self.shield < 3 {
                     self.shield += 1;
                 }
+            }
+            PowerupKind::SeekerSwarm => {
+                self.light_radius = (self.light_radius + 0.65 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::TargetLock => {
+                self.night_sight = (self.night_sight + 0.045 * scarcity_mult).min(0.36);
+                self.light_radius = (self.light_radius + 0.70 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::EchoDrones => {
+                self.light_radius = (self.light_radius + 0.60 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::PhantomStride => {
+                self.light_radius = (self.light_radius + 0.60 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::BlinkDash => {
+                self.light_surge_timer = self.light_surge_timer.max(2.6 * scarcity_mult);
+                self.light_radius = (self.light_radius + 0.65 * scarcity_mult).min(16.5);
+                self.dash_cooldown = 0.0;
+            }
+            PowerupKind::SlipstreamWake => {
+                self.light_radius = (self.light_radius + 0.80 * scarcity_mult).min(16.5);
+                self.light_intensity = (self.light_intensity + 0.08 * scarcity_mult).min(2.10);
+            }
+            PowerupKind::HollowPoint => {
+                self.light_radius = (self.light_radius + 0.50 * scarcity_mult).min(15.5);
+            }
+            PowerupKind::GatlingBarrel => {
+                self.light_intensity = (self.light_intensity + 0.14 * scarcity_mult).min(2.15);
+                self.light_radius = (self.light_radius + 0.50 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::BuckshotChoke => {
+                self.light_radius = (self.light_radius + 0.85 * scarcity_mult).min(16.5);
+            }
+            PowerupKind::RailSlug => {
+                self.light_intensity = (self.light_intensity + 0.18 * scarcity_mult).min(2.20);
+                self.light_radius = (self.light_radius + 0.90 * scarcity_mult).min(17.0);
             }
         }
     }
@@ -377,6 +438,8 @@ pub struct Enemy {
     pub cauterized: bool,
     /// Last rainbow color that damaged this zombie (for death synergies).
     pub last_hit_color: Option<RainbowColor>,
+    /// Procedural boss identity & mixed template profile (populated for all wave bosses).
+    pub boss_profile: Option<ProceduralBossProfile>,
 }
 
 #[derive(Debug, Clone)]
@@ -392,6 +455,8 @@ pub struct PlayerBullet {
     pub applies_burn: bool,
     pub applies_chill: bool,
     pub is_blade: bool,
+    pub is_rail: bool,
+    pub is_missile: bool,
     pub chain_level: u8,
     pub lifetime: f32,
     pub is_spark: bool,
@@ -469,6 +534,7 @@ pub struct GameState {
     pub env_features: Vec<EnvFeature>,
     pub blood_decals: Vec<BloodDecal>,
     pub fire_patches: Vec<FirePatch>,
+    pub drones: Vec<Drone>,
     pub enemies: Vec<Enemy>,
     pub player_bullets: Vec<PlayerBullet>,
     pub enemy_bullets: Vec<EnemyBullet>,
@@ -488,6 +554,15 @@ pub struct GameState {
     pub took_damage_this_wave: bool,
     pub combo: u32,
     pub combo_timer: f32,
+    /// Continuous score multiplier (`1.0..=25.0`): hitting early while timer is high escalates it faster,
+    /// and taking ANY hit resets it immediately to `1.0`.
+    pub score_mult: f32,
+    pub peak_score_mult: f32,
+    /// Remaining seconds before the active multiplier expires back to `1.0x`.
+    pub mult_timer: f32,
+    pub mult_timer_max: f32,
+    /// All-time high score benchmark seeded from `Profile.best_score` for live HUD comparison.
+    pub high_score_floor: u64,
     pub shake_timer: f32,
     pub damage_flash_timer: f32,
     pub next_enemy_id: u32,
@@ -525,6 +600,7 @@ impl GameState {
             env_features: Vec::new(),
             blood_decals: Vec::new(),
             fire_patches: Vec::new(),
+            drones: Vec::new(),
             enemies: Vec::new(),
             player_bullets: Vec::new(),
             enemy_bullets: Vec::new(),
@@ -546,6 +622,11 @@ impl GameState {
             took_damage_this_wave: false,
             combo: 1,
             combo_timer: 0.0,
+            score_mult: 1.0,
+            peak_score_mult: 1.0,
+            mult_timer: 0.0,
+            mult_timer_max: 4.2,
+            high_score_floor: 0,
             shake_timer: 0.0,
             damage_flash_timer: 0.0,
             next_enemy_id: 1,
@@ -558,6 +639,12 @@ impl GameState {
         };
         state.configure_wave(1);
         state
+    }
+
+    /// Live High Score displayed on the HUD (updates immediately when current run surpasses prior record).
+    #[must_use]
+    pub fn displayed_high_score(&self) -> u64 {
+        self.high_score_floor.max(self.summary.score)
     }
 
     /// Top-left world coordinate of the scrolling camera centered on the player.
@@ -689,10 +776,12 @@ impl GameState {
         let prefixes: &[&str] = match spec.rarity {
             PowerupRarity::MythicLight => &["MYTHIC", "CELESTIAL", "ETERNAL", "PRIMORDIAL"],
             PowerupRarity::VeryRare => &["RADIANT", "BLINDING", "SOVEREIGN", "GOLDEN"],
-            PowerupRarity::Uncommon if kind.is_blade() => {
-                &["SERRATED", "BLOODIED", "RAZOR", "WICKED", "CRIMSON"]
-            }
-            PowerupRarity::Uncommon => &["BLAZING", "SCORCHING", "VOLCANIC", "PYRE", "SEARING"],
+            _ if kind.is_blade() => &["SERRATED", "BLOODIED", "RAZOR", "WICKED", "CRIMSON"],
+            _ if kind.is_fire() => &["BLAZING", "SCORCHING", "VOLCANIC", "PYRE", "SEARING"],
+            _ if kind.is_tracking() => &["LOCK-ON", "HOMING", "SMART", "PREDATOR", "TARGETING"],
+            _ if kind.is_movement() => &["PHANTOM", "KINETIC", "HYPER", "PHASE", "SLIPSTREAM"],
+            _ if kind.is_firearm() => &["TACTICAL", "BALLISTIC", "HEAVY", "MAGNUM", "OVERBORE"],
+            PowerupRarity::Uncommon => &["SUPERCHARGED", "VOLATILE", "RADIANT", "ARCANE"],
             PowerupRarity::Common => &["PRISMATIC", "VIVID", "CHARGED", "LUMINOUS", "ARCANE"],
         };
         let prefix = prefixes[self.rng.gen_index(prefixes.len())];
@@ -706,6 +795,16 @@ impl GameState {
             PowerupKind::SawVolley => format!("LV.{next_lvl} SAW BURST  •  {mult:.2}x"),
             PowerupKind::HellfireNapalm => format!("LV.{next_lvl} FIRE POOLS  •  {mult:.2}x"),
             PowerupKind::EmberNova => format!("LV.{next_lvl} FLAME NOVA  •  {mult:.2}x"),
+            PowerupKind::SeekerSwarm => format!("LV.{next_lvl} HOMING MISSILES  •  {mult:.2}x"),
+            PowerupKind::TargetLock => format!("LV.{next_lvl} LASER + CRITS  •  {mult:.2}x"),
+            PowerupKind::EchoDrones => format!("LV.{next_lvl} AUTONOMOUS DRONE  •  {mult:.2}x"),
+            PowerupKind::PhantomStride => format!("LV.{next_lvl} +14% SPEED  •  {mult:.2}x"),
+            PowerupKind::BlinkDash => format!("LV.{next_lvl} [E/RMB] BLINK  •  {mult:.2}x"),
+            PowerupKind::SlipstreamWake => format!("LV.{next_lvl} FIRE WAKE + SPD  •  {mult:.2}x"),
+            PowerupKind::HollowPoint => format!("LV.{next_lvl} +32% BALLISTICS  •  {mult:.2}x"),
+            PowerupKind::GatlingBarrel => format!("LV.{next_lvl} +28% ROTARY ROF  •  {mult:.2}x"),
+            PowerupKind::BuckshotChoke => format!("LV.{next_lvl} SHOTGUN BLAST  •  {mult:.2}x"),
+            PowerupKind::RailSlug => format!("LV.{next_lvl} HYPERSONIC RAIL  •  {mult:.2}x"),
             PowerupKind::PrismMedkit => format!("INSTANT HEAL + FLASH  •  {mult:.2}x"),
             _ => format!("LV.{next_lvl}  •  SCARCITY {mult:.2}x"),
         };

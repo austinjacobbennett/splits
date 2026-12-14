@@ -116,6 +116,8 @@ pub fn serialize_run(state: &GameState) -> String {
          took_damage_this_wave={}\n\
          combo={}\n\
          combo_timer={:.4}\n\
+         score_mult={:.4}\n\
+         mult_timer={:.4}\n\
          next_enemy_id={}\n\
          known_completed_mask={}\n\
          player_x={:.4}\n\
@@ -156,6 +158,8 @@ pub fn serialize_run(state: &GameState) -> String {
         state.took_damage_this_wave,
         state.combo,
         state.combo_timer,
+        state.score_mult,
+        state.mult_timer,
         state.next_enemy_id,
         state.known_completed_mask,
         state.player.pos.x,
@@ -228,6 +232,8 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     let mut took_damage_this_wave = false;
     let mut combo: u32 = 1;
     let mut combo_timer: f32 = 0.0;
+    let mut score_mult: f32 = 1.0;
+    let mut mult_timer: f32 = 0.0;
     let mut next_enemy_id: u32 = 1;
     let mut known_completed_mask: u32 = 0;
 
@@ -318,8 +324,10 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
             "wave_spawns_remaining" => wave_spawns_remaining = parse_num(key, val)?,
             "wave_boss_pending" => wave_boss_pending = parse_bool(key, val)?,
             "took_damage_this_wave" => took_damage_this_wave = parse_bool(key, val)?,
-            "combo" => combo = parse_num::<u32>(key, val)?.clamp(1, 20),
+            "combo" => combo = parse_num::<u32>(key, val)?.clamp(1, 25),
             "combo_timer" => combo_timer = parse_finite(key, val)?.max(0.0),
+            "score_mult" => score_mult = parse_finite(key, val)?.clamp(1.0, 25.0),
+            "mult_timer" => mult_timer = parse_finite(key, val)?.clamp(0.0, 10.0),
             "next_enemy_id" => next_enemy_id = parse_num::<u32>(key, val)?.max(1),
             "known_completed_mask" => known_completed_mask = parse_num(key, val)?,
             "player_x" => player_x = parse_finite(key, val)?.clamp(0.6, ARENA_WIDTH - 0.6),
@@ -437,6 +445,7 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
                             torch_phase: 0.0,
                             cauterized: false,
                             last_hit_color: None,
+                            boss_profile: None,
                         });
                     }
                 }
@@ -481,6 +490,13 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
         blade_angle: 0.0,
         saw_volley_timer: 1.5,
         ember_nova_timer: 2.2,
+        dash_cooldown: 0.0,
+        dash_flash_timer: 0.0,
+        seeker_timer: 1.4,
+        rail_timer: 2.4,
+        wake_timer: 0.25,
+        shot_counter: 0,
+        locked_target_pos: None,
         vamp_kill_counter: player_vamp_counter,
         powerups: player_powerups,
         power_weights: player_weights,
@@ -497,6 +513,9 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     state.took_damage_this_wave = took_damage_this_wave;
     state.combo = combo;
     state.combo_timer = combo_timer;
+    state.score_mult = score_mult;
+    state.peak_score_mult = score_mult;
+    state.mult_timer = mult_timer;
     state.next_enemy_id = next_enemy_id;
     state.summary = summary;
     state.pickups = pickups;

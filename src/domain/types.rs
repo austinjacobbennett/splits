@@ -382,7 +382,8 @@ impl PowerupRarity {
 }
 
 /// Powerups dropped by killed zombies: 7 ROYGBIV Rainbow powers, Prismatic Medkit,
-/// Blades & Blood powers, Fire & Inferno powers, and Very Rare Light Relics.
+/// Blades & Blood, Fire & Inferno, Tracking & Drones, Movement & Dash, Firearms & Ballistics,
+/// and Very Rare Light Relics (`24` distinct types).
 /// Every drop is tracked on the Master Drop Sheet with inverse-frequency scarcity scaling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PowerupKind {
@@ -414,10 +415,30 @@ pub enum PowerupKind {
     SolarCrown,
     /// MYTHIC RARE LIGHT RELIC: Dawnbreaker permanently brightens the entire map's ambient darkness.
     Dawnbreaker,
+    /// TRACKING: Seeker Micro-Missiles launch twisting heat-seeking salvos with cyan light trails.
+    SeekerSwarm,
+    /// TRACKING: Smart-Lock Optics boost homing, weakpoint crit damage & project a glowing laser sight.
+    TargetLock,
+    /// TRACKING: Hunter-Seeker Drones autonomously chase distant zombies & zap them with light.
+    EchoDrones,
+    /// MOVEMENT: Phantom Stride boosts run speed & leaves luminous speed afterimages.
+    PhantomStride,
+    /// MOVEMENT: Phase Blink unlocks/upgrades `[E]` / Right-Click dash with i-frames & light shockwave.
+    BlinkDash,
+    /// MOVEMENT: Slipstream Afterburner charges kinetic speed & leaves blazing fiery wake behind you.
+    SlipstreamWake,
+    /// FIREARM: Hollow-Point Rounds boost ballistic impact damage, muzzle velocity & bloody kills.
+    HollowPoint,
+    /// FIREARM: Rotary Gatling Barrel boosts fire rate & sprays twin high-cadence tracer streams.
+    GatlingBarrel,
+    /// FIREARM: Trench Buckshot adds periodic wide shotgun blasts with blinding muzzle flash.
+    BuckshotChoke,
+    /// FIREARM: Hyper-Velocity Rail Slug fires piercing hypersonic rail bolts lighting up the dark.
+    RailSlug,
 }
 
 impl PowerupKind {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 24;
 
     /// The 7 core rainbow spectrum powerups (ROYGBIV).
     pub const STACKABLE: [Self; 7] = [
@@ -431,7 +452,7 @@ impl PowerupKind {
     ];
 
     /// All powerups eligible for starter loadout slots (excludes medkit & very rare light relics).
-    pub const STARTER_ELIGIBLE: [Self; 11] = [
+    pub const STARTER_ELIGIBLE: [Self; 21] = [
         Self::CrimsonPower,
         Self::SolarSplit,
         Self::ArcHaste,
@@ -443,9 +464,19 @@ impl PowerupKind {
         Self::SawVolley,
         Self::HellfireNapalm,
         Self::EmberNova,
+        Self::SeekerSwarm,
+        Self::TargetLock,
+        Self::EchoDrones,
+        Self::PhantomStride,
+        Self::BlinkDash,
+        Self::SlipstreamWake,
+        Self::HollowPoint,
+        Self::GatlingBarrel,
+        Self::BuckshotChoke,
+        Self::RailSlug,
     ];
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 24] = [
         Self::CrimsonPower,
         Self::SolarSplit,
         Self::ArcHaste,
@@ -460,6 +491,16 @@ impl PowerupKind {
         Self::EmberNova,
         Self::SolarCrown,
         Self::Dawnbreaker,
+        Self::SeekerSwarm,
+        Self::TargetLock,
+        Self::EchoDrones,
+        Self::PhantomStride,
+        Self::BlinkDash,
+        Self::SlipstreamWake,
+        Self::HollowPoint,
+        Self::GatlingBarrel,
+        Self::BuckshotChoke,
+        Self::RailSlug,
     ];
 
     pub const MAX_STACK: u8 = 5;
@@ -481,6 +522,16 @@ impl PowerupKind {
             Self::EmberNova => 11,
             Self::SolarCrown => 12,
             Self::Dawnbreaker => 13,
+            Self::SeekerSwarm => 14,
+            Self::TargetLock => 15,
+            Self::EchoDrones => 16,
+            Self::PhantomStride => 17,
+            Self::BlinkDash => 18,
+            Self::SlipstreamWake => 19,
+            Self::HollowPoint => 20,
+            Self::GatlingBarrel => 21,
+            Self::BuckshotChoke => 22,
+            Self::RailSlug => 23,
         }
     }
 
@@ -496,7 +547,34 @@ impl PowerupKind {
 
     #[must_use]
     pub const fn is_fire(self) -> bool {
-        matches!(self, Self::HellfireNapalm | Self::EmberNova)
+        matches!(
+            self,
+            Self::HellfireNapalm | Self::EmberNova | Self::SlipstreamWake
+        )
+    }
+
+    #[must_use]
+    pub const fn is_tracking(self) -> bool {
+        matches!(
+            self,
+            Self::SeekerSwarm | Self::TargetLock | Self::EchoDrones
+        )
+    }
+
+    #[must_use]
+    pub const fn is_movement(self) -> bool {
+        matches!(
+            self,
+            Self::PhantomStride | Self::BlinkDash | Self::SlipstreamWake
+        )
+    }
+
+    #[must_use]
+    pub const fn is_firearm(self) -> bool {
+        matches!(
+            self,
+            Self::HollowPoint | Self::GatlingBarrel | Self::BuckshotChoke | Self::RailSlug
+        )
     }
 
     #[must_use]
@@ -510,13 +588,23 @@ impl PowerupKind {
     #[must_use]
     pub const fn rainbow_color(self) -> Option<RainbowColor> {
         match self {
-            Self::CrimsonPower | Self::BloodScythe => Some(RainbowColor::Red),
-            Self::SolarSplit | Self::SawVolley | Self::HellfireNapalm => Some(RainbowColor::Orange),
-            Self::ArcHaste | Self::EmberNova | Self::SolarCrown => Some(RainbowColor::Yellow),
-            Self::VenomPierce => Some(RainbowColor::Green),
-            Self::GlacialBounce => Some(RainbowColor::Blue),
+            Self::CrimsonPower | Self::BloodScythe | Self::HollowPoint => Some(RainbowColor::Red),
+            Self::SolarSplit
+            | Self::SawVolley
+            | Self::HellfireNapalm
+            | Self::SlipstreamWake
+            | Self::BuckshotChoke => Some(RainbowColor::Orange),
+            Self::ArcHaste | Self::EmberNova | Self::SolarCrown | Self::GatlingBarrel => {
+                Some(RainbowColor::Yellow)
+            }
+            Self::VenomPierce | Self::TargetLock => Some(RainbowColor::Green),
+            Self::GlacialBounce
+            | Self::SeekerSwarm
+            | Self::EchoDrones
+            | Self::PhantomStride
+            | Self::RailSlug => Some(RainbowColor::Blue),
             Self::AstralOrbit => Some(RainbowColor::Indigo),
-            Self::VoidSiphon => Some(RainbowColor::Violet),
+            Self::VoidSiphon | Self::BlinkDash => Some(RainbowColor::Violet),
             Self::PrismMedkit | Self::Dawnbreaker => None,
         }
     }
@@ -530,6 +618,16 @@ impl PowerupKind {
             Self::EmberNova => [255, 206, 48],
             Self::SolarCrown => [255, 234, 96],
             Self::Dawnbreaker => [255, 250, 214],
+            Self::SeekerSwarm => [62, 232, 255],
+            Self::TargetLock => [124, 255, 118],
+            Self::EchoDrones => [86, 204, 255],
+            Self::PhantomStride => [76, 248, 224],
+            Self::BlinkDash => [186, 108, 255],
+            Self::SlipstreamWake => [255, 168, 52],
+            Self::HollowPoint => [255, 78, 78],
+            Self::GatlingBarrel => [255, 218, 74],
+            Self::BuckshotChoke => [255, 138, 62],
+            Self::RailSlug => [156, 234, 255],
             _ => match self.rainbow_color() {
                 Some(c) => c.rgb(),
                 None => [245, 250, 255],
@@ -554,6 +652,16 @@ impl PowerupKind {
             Self::EmberNova => "ember_nova",
             Self::SolarCrown => "solar_crown",
             Self::Dawnbreaker => "dawnbreaker",
+            Self::SeekerSwarm => "seeker_swarm",
+            Self::TargetLock => "target_lock",
+            Self::EchoDrones => "echo_drones",
+            Self::PhantomStride => "phantom_stride",
+            Self::BlinkDash => "blink_dash",
+            Self::SlipstreamWake => "slipstream_wake",
+            Self::HollowPoint => "hollow_point",
+            Self::GatlingBarrel => "gatling_barrel",
+            Self::BuckshotChoke => "buckshot_choke",
+            Self::RailSlug => "rail_slug",
         }
     }
 
@@ -574,13 +682,23 @@ impl PowerupKind {
             "ember_nova" => Some(Self::EmberNova),
             "solar_crown" => Some(Self::SolarCrown),
             "dawnbreaker" => Some(Self::Dawnbreaker),
+            "seeker_swarm" => Some(Self::SeekerSwarm),
+            "target_lock" => Some(Self::TargetLock),
+            "echo_drones" => Some(Self::EchoDrones),
+            "phantom_stride" => Some(Self::PhantomStride),
+            "blink_dash" => Some(Self::BlinkDash),
+            "slipstream_wake" => Some(Self::SlipstreamWake),
+            "hollow_point" => Some(Self::HollowPoint),
+            "gatling_barrel" => Some(Self::GatlingBarrel),
+            "buckshot_choke" => Some(Self::BuckshotChoke),
+            "rail_slug" => Some(Self::RailSlug),
             _ => None,
         }
     }
 }
 
 /// Zombie archetypes with distinct movement, torchlight, color affinities, and bullet patterns.
-/// Includes 3 progressive Boss types introduced across escalating waves.
+/// Includes 3 progressive Boss chassis that host procedurally generated mixed templates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnemyKind {
     Shambler,
@@ -588,11 +706,11 @@ pub enum EnemyKind {
     Bloater,
     Screamer,
     NecroTurret,
-    /// Wave 3+ Boss: Bone-spiral bullet-hell monarch & shambler summoner.
+    /// Wave 3+ Boss chassis (also hosts procedural Marrow/Storm/Frost/Siege mixes).
     BossMarrowKing,
-    /// Wave 5+ Boss: Blazing giant wielding a flame cleaver that charges & leaves fire trails.
+    /// Wave 5+ Boss chassis (also hosts procedural Pyre/Saw/Broodmother mixes).
     BossPyreJuggernaut,
-    /// Wave 7+ Boss: Late-game bullet-hell archon firing counter-rotating prismatic curtains.
+    /// Wave 7+ Boss chassis (also hosts procedural Archon/Void/Eclipse mixes).
     BossPlagueArchon,
 }
 

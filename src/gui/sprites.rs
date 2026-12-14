@@ -595,6 +595,166 @@ impl SpriteAtlas {
                 ],
                 common_palette,
             ),
+            // 14: SEEKER MICRO-MISSILES (TRACKING) — Cyan homing warhead & exhaust plume!
+            sprite_from_grid(
+                &[
+                    ".....OO.....",
+                    "....OCCO....",
+                    "...OCWWCO...",
+                    "...OCWWCO...",
+                    "..OBCWWCBO..",
+                    "..OBCCCCBO..",
+                    ".OBBCCCCBBO.",
+                    "..O.OAAO.O..",
+                    "....OYYO....",
+                    ".....OO.....",
+                ],
+                common_palette,
+            ),
+            // 15: SMART-LOCK OPTICS (TRACKING) — Glowing emerald tactical reticle!
+            sprite_from_grid(
+                &[
+                    "....OGGO....",
+                    "..OGGLLGGO..",
+                    ".OG..LL..GO.",
+                    ".G.O.LL.O.G.",
+                    "OGLLLRRLLLGO",
+                    "OGLLLRRLLLGO",
+                    ".G.O.LL.O.G.",
+                    ".OG..LL..GO.",
+                    "..OGGLLGGO..",
+                    "....OGGO....",
+                ],
+                common_palette,
+            ),
+            // 16: HUNTER-SEEKER DRONES (TRACKING) — Autonomous glowing scout quad-drone!
+            sprite_from_grid(
+                &[
+                    ".OCC....CCO.",
+                    "OCWCO..OCWCO",
+                    ".OCCOOOOCCO.",
+                    "...OTSSSTO..",
+                    "..OTSCWCSTO.",
+                    "..OTSCWCSTO.",
+                    "...OTSSSTO..",
+                    ".OCCOOOOCCO.",
+                    "OCWCO..OCWCO",
+                    ".OCC....CCO.",
+                ],
+                common_palette,
+            ),
+            // 17: PHANTOM STRIDE (MOVEMENT) — Winged cyan speed boot with afterimage streaks!
+            sprite_from_grid(
+                &[
+                    ".OO..OCCCCO.",
+                    "OCCO.OCWWCO.",
+                    "..OO.OCBCCO.",
+                    "OCCO.OCBCCO.",
+                    ".OO..OCBCCO.",
+                    "....OCBBCCCO",
+                    "...OCBBBBCCO",
+                    "..OCWWWWWWCO",
+                    "..OOOOOOOOOO",
+                    "............",
+                ],
+                common_palette,
+            ),
+            // 18: PHASE BLINK DASH (MOVEMENT) — Violet warp bolt & phase afterimages!
+            sprite_from_grid(
+                &[
+                    ".OP..OP..OO.",
+                    ".OPP.OP.OPPO",
+                    "..OP.OPOPWWP",
+                    ".OPPOPOPWWPO",
+                    "OPPPPPWWWWPO",
+                    "OPPPPPWWWWPO",
+                    ".OPPOPOPWWPO",
+                    "..OP.OPOPWWP",
+                    ".OPP.OP.OPPO",
+                    ".OP..OP..OO.",
+                ],
+                common_palette,
+            ),
+            // 19: SLIPSTREAM AFTERBURNER (MOVEMENT) — Blazing twin jet thruster!
+            sprite_from_grid(
+                &[
+                    "....OOOO....",
+                    "...OSSSSO...",
+                    "..OSTWWTSO..",
+                    "..OSTTTTSO..",
+                    ".OAAYYYYAAO.",
+                    ".ORAYWWYARO.",
+                    "..ORAYYARO..",
+                    "...ORRRRO...",
+                    "....ORRO....",
+                    ".....OO.....",
+                ],
+                common_palette,
+            ),
+            // 20: HOLLOW-POINT ROUNDS (FIREARM) — Heavy brass & crimson magnum shell!
+            sprite_from_grid(
+                &[
+                    "....OOOO....",
+                    "...ORWWRO...",
+                    "...ORRRRO...",
+                    "..OARRRRRO..",
+                    "..OAYWWYAO..",
+                    "..OAYYYYAO..",
+                    "..OAYYYYAO..",
+                    "..OAAAAYAO..",
+                    "..OSSSSSSO..",
+                    "..OOOOOOOO..",
+                ],
+                common_palette,
+            ),
+            // 21: ROTARY GATLING BARREL (FIREARM) — Multi-barrel minigun cluster + muzzle glow!
+            sprite_from_grid(
+                &[
+                    "..OOOOOOOO..",
+                    ".OTSSSSSSTO.",
+                    "OTSOOYOOSSTO",
+                    "OTOYWWWYOSTO",
+                    "OTSOWWWWOSTO",
+                    "OTOYWWWYOSTO",
+                    "OTSOOYOOSSTO",
+                    ".OTSSSSSSTO.",
+                    "..OOOOOOOO..",
+                    "............",
+                ],
+                common_palette,
+            ),
+            // 22: TRENCH BUCKSHOT CHOKE (FIREARM) — Twin crimson shotgun shells!
+            sprite_from_grid(
+                &[
+                    ".OOOO..OOOO.",
+                    "ORWWROORWWRO",
+                    "ORRRROORRRRO",
+                    "ORRRROORRRRO",
+                    "ORRRROORRRRO",
+                    "OYYYYOOYYYYO",
+                    "OAAAAOOAAAAO",
+                    "OAAAAOOAAAAO",
+                    ".OOOO..OOOO.",
+                    "............",
+                ],
+                common_palette,
+            ),
+            // 23: HYPER-VELOCITY RAIL SLUG (FIREARM) — Glowing sapphire railgun capacitor beam!
+            sprite_from_grid(
+                &[
+                    "....OOOO....",
+                    "...OTIIIO...",
+                    "..OTCIWCTO..",
+                    ".OTCIWWICTO.",
+                    "OTCIWWWWICTO",
+                    "OTCIWWWWICTO",
+                    ".OTCIWWICTO.",
+                    "..OTCIWCTO..",
+                    "...OTIIIO...",
+                    "....OOOO....",
+                ],
+                common_palette,
+            ),
         ];
 
         Self {

@@ -267,6 +267,7 @@ impl GuiApp {
             self.profile.drop_ledger,
         );
         state.card_draft_enabled = true;
+        state.high_score_floor = self.profile.best_score;
         self.game = Some(state);
         self.accumulator = 0.0;
         self.focus_toggled = false;
@@ -302,6 +303,7 @@ impl GuiApp {
                     loaded.drop_ledger.counts[kind.index()] = p_count.max(l_count);
                 }
                 loaded.card_draft_enabled = true;
+                loaded.high_score_floor = self.profile.best_score;
                 self.seed_input = loaded.seed.to_string();
                 self.loadout = loaded.loadout.clone();
                 self.game = Some(loaded);
@@ -900,54 +902,52 @@ fn update_and_draw_drop_sheet(
         let spec = powerup_spec(*kind);
         let count = ledger.count(*kind);
         let mult = ledger.multiplier_for(*kind);
-        let col_idx = idx / 7;
-        let row_idx = idx % 7;
-        let x = 36.0 + (col_idx as f32) * 608.0;
-        let y = 112.0 + (row_idx as f32) * 72.0;
+        let col_idx = idx / 8;
+        let row_idx = idx % 8;
+        let x = 34.0 + (col_idx as f32) * 408.0;
+        let y = 108.0 + (row_idx as f32) * 63.0;
         let rgb = kind.rgb();
         let frame_rgb = spec.rarity.frame_rgb();
 
-        draw_rectangle(x, y, 594.0, 64.0, Color::from_rgba(16, 19, 30, 255));
-        draw_rectangle_lines(x, y, 594.0, 64.0, 1.5, rgb_to_mq(frame_rgb, 190));
-        draw_rectangle(x + 4.0, y + 4.0, 6.0, 56.0, rgb_to_mq(rgb, 255));
+        draw_rectangle(x, y, 396.0, 57.0, Color::from_rgba(16, 19, 30, 255));
+        draw_rectangle_lines(x, y, 396.0, 57.0, 1.5, rgb_to_mq(frame_rgb, 190));
+        draw_rectangle(x + 3.0, y + 3.0, 5.0, 51.0, rgb_to_mq(rgb, 255));
         draw_texture_ex(
             sprites.powerup_sprite(*kind),
-            x + 18.0,
-            y + 14.0,
+            x + 13.0,
+            y + 12.0,
             WHITE,
             DrawTextureParams {
-                dest_size: Some(vec2(36.0, 36.0)),
+                dest_size: Some(vec2(32.0, 32.0)),
                 ..Default::default()
             },
         );
 
         draw_text(
             format!("[{}] {}", spec.color_label, spec.name),
-            x + 62.0,
-            y + 24.0,
-            18.5,
+            x + 52.0,
+            y + 21.0,
+            15.0,
             rgb_to_mq(rgb, 255),
         );
+        let short_power = if spec.power_summary.len() > 36 {
+            format!("{}...", &spec.power_summary[..34])
+        } else {
+            spec.power_summary.to_string()
+        };
         draw_text(
-            spec.rarity.label(),
-            x + 332.0,
-            y + 22.0,
-            13.5,
-            rgb_to_mq(frame_rgb, 230),
-        );
-        draw_text(
-            spec.power_summary,
-            x + 62.0,
-            y + 42.0,
-            13.0,
+            &short_power,
+            x + 52.0,
+            y + 37.0,
+            12.0,
             Color::from_rgba(196, 206, 234, 255),
         );
         draw_text(
-            spec.light_summary,
-            x + 62.0,
-            y + 57.0,
-            12.5,
-            Color::from_rgba(148, 214, 198, 255),
+            spec.rarity.label(),
+            x + 52.0,
+            y + 51.0,
+            11.0,
+            rgb_to_mq(frame_rgb, 225),
         );
 
         let mult_col = if mult >= 1.25 {
@@ -957,8 +957,8 @@ fn update_and_draw_drop_sheet(
         } else {
             Color::from_rgba(72, 232, 142, 255)
         };
-        draw_text(format!("#{count}"), x + 506.0, y + 25.0, 16.5, WHITE);
-        draw_text(format!("{mult:.2}x"), x + 506.0, y + 49.0, 19.0, mult_col);
+        draw_text(format!("#{count}"), x + 332.0, y + 22.0, 14.5, WHITE);
+        draw_text(format!("{mult:.2}x"), x + 328.0, y + 45.0, 16.5, mult_col);
     }
 
     let back_rect = Rect::new(42.0, 636.0, 220.0, 44.0);
@@ -1608,6 +1608,13 @@ fn step_gameplay(app: &mut GuiApp, sounds: &SoundBank, dt: f32) {
     if is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::F) {
         app.focus_toggled = !app.focus_toggled;
     }
+    if is_key_pressed(KeyCode::E) || is_mouse_button_pressed(MouseButton::Right) {
+        if let Some(ref mut game) = app.game {
+            if engine::trigger_blink_dash(game) {
+                sounds.play_sfx(sounds.graze.as_ref(), &app.settings, 0.95);
+            }
+        }
+    }
 
     let mut mx = 0.0_f32;
     let mut my = 0.0_f32;
@@ -1727,30 +1734,49 @@ fn draw_gameplay_scene(
     let dmg_mult = time_damage_multiplier(state.elapsed);
     let incoming_hit = enemy_damage_for_time(state.elapsed);
 
-    // Top bar: Dynamic Boss HP Bar (all 3 boss archetypes!) or Wave / Biome / Time / Scaling / Seed.
+    // Top bar: Procedural Boss HP Bar (unique name + mixed templates + ledger/terrain aura) or Wave HUD.
     if let Some(boss) = state.active_boss() {
         let ratio = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
-        let boss_name = enemy_spec(boss.kind).name.to_uppercase();
-        let boss_col = match boss.kind {
-            EnemyKind::BossPyreJuggernaut => Color::from_rgba(255, 134, 42, 255),
-            EnemyKind::BossPlagueArchon => Color::from_rgba(224, 78, 255, 255),
-            _ => Color::from_rgba(255, 64, 96, 255),
+        let (boss_title, boss_sub, boss_col) = if let Some(ref prof) = boss.boss_profile {
+            (
+                format!("{} {}", prof.name, prof.mix_badge()),
+                prof.subtitle.clone(),
+                rgb_to_mq(prof.aura_rgb, 255),
+            )
+        } else {
+            let col = match boss.kind {
+                EnemyKind::BossPyreJuggernaut => Color::from_rgba(255, 134, 42, 255),
+                EnemyKind::BossPlagueArchon => Color::from_rgba(224, 78, 255, 255),
+                _ => Color::from_rgba(255, 64, 96, 255),
+            };
+            (
+                enemy_spec(boss.kind).name.to_uppercase(),
+                b_spec.name.to_uppercase(),
+                col,
+            )
         };
-        draw_text(&boss_name, ARENA_X, 34.0, 23.0, boss_col);
+        draw_text(&boss_title, ARENA_X, 22.0, 16.5, boss_col);
+        draw_text(
+            &boss_sub,
+            ARENA_X,
+            39.0,
+            12.5,
+            Color::from_rgba(186, 198, 228, 255),
+        );
         draw_rectangle(
-            ARENA_X + 260.0,
-            14.0,
-            420.0,
-            24.0,
+            ARENA_X + 516.0,
+            13.0,
+            240.0,
+            22.0,
             Color::from_rgba(38, 18, 28, 255),
         );
-        draw_rectangle(ARENA_X + 260.0, 14.0, 420.0 * ratio, 24.0, boss_col);
-        draw_rectangle_lines(ARENA_X + 260.0, 14.0, 420.0, 24.0, 2.0, WHITE);
+        draw_rectangle(ARENA_X + 516.0, 13.0, 240.0 * ratio, 22.0, boss_col);
+        draw_rectangle_lines(ARENA_X + 516.0, 13.0, 240.0, 22.0, 2.0, WHITE);
         draw_text(
-            format!("{}  DMG x{dmg_mult:.2}", format_mm_ss(state.elapsed)),
-            ARENA_X + 700.0,
-            33.0,
-            20.0,
+            format!("{}  x{dmg_mult:.2}", format_mm_ss(state.elapsed)),
+            ARENA_X + 768.0,
+            31.0,
+            17.5,
             Color::from_rgba(255, 212, 59, 255),
         );
     } else {
@@ -2322,26 +2348,63 @@ fn draw_gameplay_scene(
         );
     }
 
-    // 7g. Player Bullets & Spinning Sawblades with Multi-Ring Glow!
+    // 7g. Player Bullets, Rail Slugs, Seeker Missiles & Spinning Sawblades with Multi-Ring Glow!
     for b in &state.player_bullets {
-        if !in_view(b.pos, 0.8) {
+        if !in_view(b.pos, 1.2) {
             continue;
         }
         let sp = world_to_px(b.pos);
-        let col = b
-            .color
-            .map_or_else(|| weapon_color(b.weapon), |c| rgb_to_mq(c.rgb(), 255));
+        let col = if b.is_rail {
+            Color::from_rgba(148, 240, 255, 255)
+        } else if b.is_missile {
+            Color::from_rgba(68, 224, 255, 255)
+        } else {
+            b.color
+                .map_or_else(|| weapon_color(b.weapon), |c| rgb_to_mq(c.rgb(), 255))
+        };
         if glow_on {
-            let outer_r = if b.is_blade { 18.0 } else { 13.5 };
-            draw_circle(sp.x, sp.y, outer_r, Color::new(col.r, col.g, col.b, 0.20));
+            let outer_r = if b.is_rail {
+                22.0
+            } else if b.is_blade {
+                18.0
+            } else {
+                13.5
+            };
+            draw_circle(sp.x, sp.y, outer_r, Color::new(col.r, col.g, col.b, 0.22));
             draw_circle(
                 sp.x,
                 sp.y,
                 outer_r * 0.58,
-                Color::new(col.r, col.g, col.b, 0.36),
+                Color::new(col.r, col.g, col.b, 0.38),
             );
         }
-        if b.is_blade || b.weapon == WeaponId::Sawblade {
+        if b.is_rail {
+            let dir = b.vel.normalized();
+            let tail = vec2(sp.x - dir.x * 34.0, sp.y - dir.y * 34.0);
+            draw_line(
+                tail.x,
+                tail.y,
+                sp.x,
+                sp.y,
+                7.0,
+                Color::from_rgba(92, 224, 255, 130),
+            );
+            draw_line(tail.x, tail.y, sp.x, sp.y, 3.2, WHITE);
+            draw_circle(sp.x, sp.y, 4.5, WHITE);
+        } else if b.is_missile {
+            let dir = b.vel.normalized();
+            let tail = vec2(sp.x - dir.x * 16.0, sp.y - dir.y * 16.0);
+            draw_line(
+                tail.x,
+                tail.y,
+                sp.x,
+                sp.y,
+                4.2,
+                Color::from_rgba(68, 224, 255, 210),
+            );
+            draw_circle(sp.x, sp.y, 4.4, Color::from_rgba(180, 250, 255, 255));
+            draw_circle(tail.x, tail.y, 2.8, Color::from_rgba(255, 184, 56, 220));
+        } else if b.is_blade || b.weapon == WeaponId::Sawblade {
             let spin = state.elapsed * 16.0 + b.pos.x;
             draw_poly(
                 sp.x,
@@ -2366,6 +2429,84 @@ fn draw_gameplay_scene(
             draw_rectangle(sp.x - 4.0, sp.y - 4.0, 8.0, 8.0, col);
             draw_rectangle(sp.x - 1.5, sp.y - 1.5, 3.0, 3.0, WHITE);
         }
+    }
+
+    // 7g2. Smart-Lock Optics glowing emerald laser sightline & lock-on reticle!
+    if let Some(lock_pos) = state.player.locked_target_pos {
+        if in_view(lock_pos, 2.0) {
+            let tp = world_to_px(lock_pos);
+            draw_line(
+                pp.x,
+                pp.y,
+                tp.x,
+                tp.y,
+                2.4,
+                Color::from_rgba(72, 255, 148, 86),
+            );
+            draw_line(
+                pp.x,
+                pp.y,
+                tp.x,
+                tp.y,
+                1.0,
+                Color::from_rgba(196, 255, 214, 190),
+            );
+            let pulse = 15.0 + 3.0 * (state.elapsed * 10.0).sin();
+            draw_circle_lines(tp.x, tp.y, pulse, 1.8, Color::from_rgba(88, 255, 162, 220));
+            draw_line(
+                tp.x - pulse - 4.0,
+                tp.y,
+                tp.x - pulse + 4.0,
+                tp.y,
+                2.0,
+                Color::from_rgba(88, 255, 162, 240),
+            );
+            draw_line(
+                tp.x + pulse - 4.0,
+                tp.y,
+                tp.x + pulse + 4.0,
+                tp.y,
+                2.0,
+                Color::from_rgba(88, 255, 162, 240),
+            );
+        }
+    }
+
+    // 7g3. Autonomous Hunter-Seeker EchoDrones with scouting light halos!
+    for drone in &state.drones {
+        if !in_view(drone.pos, 1.5) {
+            continue;
+        }
+        let dp = world_to_px(drone.pos);
+        if glow_on {
+            draw_circle(dp.x, dp.y, 18.0, Color::from_rgba(86, 232, 255, 48));
+            draw_circle(dp.x, dp.y, 10.0, Color::from_rgba(148, 246, 255, 86));
+        }
+        draw_texture_ex(
+            sprites.powerup_sprite(PowerupKind::EchoDrones),
+            dp.x - 12.0,
+            dp.y - 12.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(24.0, 24.0)),
+                ..Default::default()
+            },
+        );
+    }
+
+    // 7g4. Phase Blink Dash expanding violet shockwave ring!
+    if state.player.dash_flash_timer > 0.0 {
+        let frac = 1.0 - (state.player.dash_flash_timer / 0.35).clamp(0.0, 1.0);
+        let r = 16.0 + frac * 62.0;
+        let alpha = ((1.0 - frac) * 220.0) as u8;
+        draw_circle_lines(pp.x, pp.y, r, 3.0, Color::from_rgba(204, 120, 255, alpha));
+        draw_circle_lines(
+            pp.x,
+            pp.y,
+            r * 0.68,
+            1.6,
+            Color::from_rgba(245, 224, 255, alpha),
+        );
     }
 
     // 7h. Whirling Blood Scythes (gleaming spinning crimson crescent blades!)
@@ -2470,11 +2611,10 @@ fn draw_gameplay_scene(
     draw_rectangle_lines(ax, ay, ARENA_PX_W, ARENA_PX_H, 3.0, border_col);
 
     if state.wave_banner_timer > 0.0 {
-        let text = if let Some(bk) = boss_for_wave(state.wave) {
+        let text = if boss_for_wave(state.wave).is_some() {
             format!(
-                "WAVE {} : BOSS {} — {}",
+                "WAVE {} : PROCEDURAL BOSS APPROACHES — {}",
                 state.wave,
-                enemy_spec(bk).name.to_uppercase(),
                 b_spec.name.to_uppercase()
             )
         } else {
@@ -2548,14 +2688,130 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         Color::from_rgba(74, 92, 146, 255),
     );
 
-    let x = HUD_X + 16.0;
+    let x = HUD_X + 14.0;
+    let bar_w = HUD_W - 28.0;
+
+    // 1. LIVE HIGH SCORE & CURRENT SCORE!
+    let high_score = state.displayed_high_score();
+    let is_new_best = state.summary.score > state.high_score_floor && state.summary.score > 0;
+    let hi_label = if is_new_best {
+        format!("HIGH SCORE  {high_score} ★NEW!")
+    } else {
+        format!("HIGH SCORE  {high_score}")
+    };
+    draw_text(
+        &hi_label,
+        x,
+        ARENA_Y + 21.0,
+        15.5,
+        if is_new_best {
+            Color::from_rgba(255, 232, 92, 255)
+        } else {
+            Color::from_rgba(166, 182, 218, 255)
+        },
+    );
     draw_text(
         format!("SCORE  {}", state.summary.score),
         x,
-        ARENA_Y + 26.0,
-        22.0,
+        ARENA_Y + 43.0,
+        21.0,
         Color::from_rgba(255, 212, 59, 255),
     );
+
+    // 2. ESCALATING EARLY-HIT MULTIPLIER + COUNTDOWN TIMER BAR (RESETS ON HIT!)
+    let timer_ratio = if state.mult_timer_max > 0.0 {
+        (state.mult_timer / state.mult_timer_max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let in_early_zone = timer_ratio >= 0.55;
+    let mult_col = if state.score_mult >= 5.0 {
+        Color::from_rgba(255, 118, 56, 255)
+    } else if state.score_mult >= 2.0 {
+        Color::from_rgba(255, 218, 68, 255)
+    } else {
+        Color::from_rgba(48, 238, 255, 255)
+    };
+    draw_rectangle(
+        x - 4.0,
+        ARENA_Y + 50.0,
+        bar_w + 8.0,
+        46.0,
+        Color::from_rgba(11, 14, 24, 255),
+    );
+    draw_rectangle_lines(
+        x - 4.0,
+        ARENA_Y + 50.0,
+        bar_w + 8.0,
+        46.0,
+        1.5,
+        if in_early_zone {
+            Color::from_rgba(255, 212, 59, 220)
+        } else {
+            Color::from_rgba(64, 78, 116, 220)
+        },
+    );
+    draw_text(
+        format!("MULT x{:.2}", state.score_mult),
+        x + 2.0,
+        ARENA_Y + 69.0,
+        19.0,
+        mult_col,
+    );
+    let timer_tag = if state.mult_timer > 0.0 {
+        if in_early_zone {
+            format!("{:.1}s EARLY!", state.mult_timer)
+        } else {
+            format!("{:.1}s HURRY", state.mult_timer)
+        }
+    } else {
+        "HIT EARLY = ++MULT".to_string()
+    };
+    draw_text(
+        &timer_tag,
+        x + 128.0,
+        ARENA_Y + 68.0,
+        13.5,
+        if in_early_zone {
+            Color::from_rgba(72, 242, 148, 255)
+        } else if state.mult_timer > 0.0 {
+            Color::from_rgba(255, 152, 68, 255)
+        } else {
+            Color::from_rgba(138, 150, 182, 255)
+        },
+    );
+    // Live multiplier timer bar with bright gold notch marking the Early-Hit Bonus zone!
+    let tb_x = x + 2.0;
+    let tb_y = ARENA_Y + 76.0;
+    let tb_w = bar_w - 4.0;
+    draw_rectangle(tb_x, tb_y, tb_w, 10.0, Color::from_rgba(28, 34, 52, 255));
+    let fill_col = if in_early_zone {
+        Color::from_rgba(72, 242, 148, 255)
+    } else if timer_ratio > 0.25 {
+        Color::from_rgba(255, 206, 58, 255)
+    } else {
+        Color::from_rgba(255, 68, 92, 255)
+    };
+    draw_rectangle(tb_x, tb_y, tb_w * timer_ratio, 10.0, fill_col);
+    // 55% Early-Bonus threshold notch
+    draw_line(
+        tb_x + tb_w * 0.55,
+        tb_y - 2.0,
+        tb_x + tb_w * 0.55,
+        tb_y + 12.0,
+        1.5,
+        WHITE,
+    );
+    draw_rectangle_lines(
+        tb_x,
+        tb_y,
+        tb_w,
+        10.0,
+        1.0,
+        Color::from_rgba(92, 108, 152, 220),
+    );
+
+    // 3. Time Scaling + Horde + HP/Shield + Blink Dash indicator.
     let incoming_hit = enemy_damage_for_time(state.elapsed);
     draw_text(
         format!(
@@ -2565,33 +2821,20 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             incoming_hit
         ),
         x,
-        ARENA_Y + 48.0,
-        15.0,
+        ARENA_Y + 114.0,
+        14.0,
         if incoming_hit >= 4 {
             Color::from_rgba(255, 72, 92, 255)
         } else {
             Color::from_rgba(255, 168, 72, 255)
         },
     );
-    draw_text(
-        format!(
-            "COMBO x{} • GRAZE {} • HORDE {}",
-            state.combo,
-            state.summary.grazes,
-            state.enemies.len() + state.wave_spawns_remaining as usize
-        ),
-        x,
-        ARENA_Y + 69.0,
-        14.5,
-        Color::from_rgba(48, 238, 255, 255),
-    );
 
-    // HP & Shield bars.
     draw_text(
         "HP",
         x,
-        ARENA_Y + 98.0,
-        15.0,
+        ARENA_Y + 136.0,
+        14.5,
         Color::from_rgba(154, 166, 198, 255),
     );
     for i in 0..state.player.max_hp {
@@ -2601,42 +2844,58 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             Color::from_rgba(52, 26, 36, 255)
         };
         draw_rectangle(
-            x + 28.0 + (i as f32) * 21.0,
-            ARENA_Y + 84.0,
-            16.0,
-            14.0,
+            x + 26.0 + (i as f32) * 20.0,
+            ARENA_Y + 123.0,
+            15.0,
+            13.0,
             col,
         );
     }
     if state.player.shield > 0 {
         for i in 0..state.player.shield {
             draw_rectangle(
-                x + 196.0 + (i as f32) * 19.0,
-                ARENA_Y + 85.0,
-                14.0,
-                12.0,
+                x + 190.0 + (i as f32) * 18.0,
+                ARENA_Y + 124.0,
+                13.0,
+                11.0,
                 Color::from_rgba(88, 224, 255, 255),
             );
         }
     }
 
-    draw_text(
+    let light_line = if state.player.stack(PowerupKind::BlinkDash) > 0 {
+        if state.player.dash_cooldown <= 0.0 {
+            format!(
+                "LIGHT {:.1}m • [E] BLINK READY",
+                state.player.effective_light_radius()
+            )
+        } else {
+            format!(
+                "LIGHT {:.1}m • BLINK {:.1}s",
+                state.player.effective_light_radius(),
+                state.player.dash_cooldown
+            )
+        }
+    } else {
         format!(
             "LIGHT {:.1}m • MAP +{:.0}%",
             state.player.effective_light_radius(),
             state.player.night_sight * 100.0,
-        ),
+        )
+    };
+    draw_text(
+        &light_line,
         x,
-        ARENA_Y + 120.0,
-        15.0,
+        ARENA_Y + 156.0,
+        14.0,
         rgb_to_mq(state.player.lantern_rgb, 255),
     );
 
-    // 8-BIT WORLD RADAR MINI-MAP (shows entire 240x160 world!)
+    // 4. 8-BIT WORLD RADAR MINI-MAP (shows entire 240x160 world!)
     let map_x = x;
-    let map_y = ARENA_Y + 130.0;
-    let map_w = HUD_W - 32.0;
-    let map_h = 94.0;
+    let map_y = ARENA_Y + 164.0;
+    let map_w = bar_w;
+    let map_h = 80.0;
     draw_rectangle(map_x, map_y, map_w, map_h, Color::from_rgba(8, 10, 18, 255));
     draw_rectangle_lines(
         map_x,
@@ -2686,18 +2945,18 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
     let py = map_y + (state.player.pos.y / ARENA_HEIGHT) * map_h;
     draw_circle(px, py, 2.5, WHITE);
 
-    // Rainbow Spectrum + Blade/Fire/Light Relic Build Summary!
+    // 5. Rainbow Spectrum (compact 7 rows)
     draw_text(
         "RAINBOW SPECTRUM",
         x,
-        ARENA_Y + 244.0,
-        14.0,
+        ARENA_Y + 262.0,
+        13.5,
         Color::from_rgba(164, 178, 212, 255),
     );
     for (idx, kind) in PowerupKind::STACKABLE.iter().enumerate() {
         let stacks = state.player.stack(*kind);
         let live_mult = state.drop_ledger.multiplier_for(*kind);
-        let y = ARENA_Y + 266.0 + (idx as f32) * 24.0;
+        let y = ARENA_Y + 282.0 + (idx as f32) * 21.0;
         let spec = powerup_spec(*kind);
         let rgb = kind.rgb();
         let active_col = if stacks > 0 {
@@ -2705,78 +2964,100 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         } else {
             rgb_to_mq(rgb, 125)
         };
-        draw_text(spec.badge, x, y, 14.5, active_col);
+        draw_text(spec.badge, x, y, 13.5, active_col);
         for pip in 0..PowerupKind::MAX_STACK {
             let pc = if pip < stacks {
                 rgb_to_mq(rgb, 255)
             } else {
                 Color::from_rgba(36, 42, 62, 255)
             };
-            draw_rectangle(x + 42.0 + f32::from(pip) * 19.0, y - 10.0, 14.0, 10.0, pc);
+            draw_rectangle(x + 40.0 + f32::from(pip) * 18.0, y - 9.0, 13.0, 9.0, pc);
         }
         draw_text(
             format!("{live_mult:.2}x"),
-            x + 148.0,
+            x + 144.0,
             y,
-            14.0,
+            13.5,
             Color::from_rgba(166, 182, 216, 255),
         );
         draw_text(
             format!("#{}", state.drop_ledger.count(*kind)),
-            x + 206.0,
+            x + 202.0,
             y,
-            13.5,
+            13.0,
             Color::from_rgba(126, 138, 170, 255),
         );
     }
 
+    // 6. Active Arsenal (Blades, Fire, Tracking, Movement, Firearms & Rare Light Relics!)
     draw_text(
-        "BLADES • FIRE • LIGHT RELICS",
+        "ACTIVE ARSENAL (BLADE/FIRE/GUN/TRACK)",
         x,
-        ARENA_Y + 440.0,
-        13.5,
+        ARENA_Y + 436.0,
+        12.0,
         Color::from_rgba(255, 168, 72, 255),
     );
-    let extras = [
-        PowerupKind::BloodScythe,
-        PowerupKind::SawVolley,
-        PowerupKind::HellfireNapalm,
-        PowerupKind::EmberNova,
-        PowerupKind::SolarCrown,
-        PowerupKind::Dawnbreaker,
-    ];
-    for (idx, kind) in extras.iter().enumerate() {
-        let stacks = state.player.stack(*kind);
-        let col_i = idx % 2;
-        let row_i = idx / 2;
-        let ex = x + (col_i as f32) * 134.0;
-        let ey = ARENA_Y + 462.0 + (row_i as f32) * 24.0;
-        let spec = powerup_spec(*kind);
-        let rgb = kind.rgb();
-        let c = if stacks > 0 {
-            rgb_to_mq(rgb, 255)
-        } else {
-            Color::from_rgba(88, 96, 122, 255)
-        };
-        draw_text(format!("{} LV.{}", spec.badge, stacks), ex, ey, 14.5, c);
+    let active_specials: Vec<(PowerupKind, u8)> = PowerupKind::ALL
+        .iter()
+        .copied()
+        .filter(|k| {
+            !PowerupKind::STACKABLE.contains(k)
+                && *k != PowerupKind::PrismMedkit
+                && state.player.stack(*k) > 0
+        })
+        .map(|k| (k, state.player.stack(k)))
+        .collect();
+
+    if active_specials.is_empty() {
+        draw_text(
+            "Collect drops for Blades, Fire,",
+            x,
+            ARENA_Y + 458.0,
+            13.0,
+            Color::from_rgba(116, 128, 158, 255),
+        );
+        draw_text(
+            "Drones, Blink, Guns & Light Relics!",
+            x,
+            ARENA_Y + 476.0,
+            13.0,
+            Color::from_rgba(116, 128, 158, 255),
+        );
+    } else {
+        for (idx, (kind, stacks)) in active_specials.iter().take(10).enumerate() {
+            let col_i = idx % 2;
+            let row_i = idx / 2;
+            let ex = x + (col_i as f32) * 136.0;
+            let ey = ARENA_Y + 456.0 + (row_i as f32) * 18.0;
+            let spec = powerup_spec(*kind);
+            let rgb = kind.rgb();
+            draw_text(
+                format!("{} {} L{}", spec.badge, spec.color_label, stacks),
+                ex,
+                ey,
+                12.5,
+                rgb_to_mq(rgb, 255),
+            );
+        }
     }
 
     draw_text(
         format!(
-            "KILLS: {}  •  LEDGER: {}",
+            "KILLS {} • HORDE {} • PEAK x{:.1}",
             state.summary.kills,
-            state.drop_ledger.total_drops()
+            state.enemies.len() + state.wave_spawns_remaining as usize,
+            state.peak_score_mult
         ),
         x,
-        ARENA_Y + ARENA_PX_H - 36.0,
-        15.0,
+        ARENA_Y + ARENA_PX_H - 34.0,
+        13.5,
         Color::from_rgba(176, 188, 220, 255),
     );
     draw_text(
-        "[F5] Save  •  [M] Sheet  •  [P] Pause",
+        "[E] Blink • [F5] Save • [M] Sheet • [P]",
         x,
-        ARENA_Y + ARENA_PX_H - 14.0,
-        14.0,
+        ARENA_Y + ARENA_PX_H - 13.0,
+        13.0,
         Color::from_rgba(214, 86, 255, 255),
     );
 }

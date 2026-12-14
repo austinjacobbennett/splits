@@ -1409,6 +1409,16 @@ fn powerup_visual(kind: PowerupKind) -> (char, Color) {
         PowerupKind::EmberNova => '✸',
         PowerupKind::SolarCrown => '☀',
         PowerupKind::Dawnbreaker => '★',
+        PowerupKind::SeekerSwarm => '➤',
+        PowerupKind::TargetLock => '⌖',
+        PowerupKind::EchoDrones => '◈',
+        PowerupKind::PhantomStride => '»',
+        PowerupKind::BlinkDash => '↯',
+        PowerupKind::SlipstreamWake => '≈',
+        PowerupKind::HollowPoint => '●',
+        PowerupKind::GatlingBarrel => '≡',
+        PowerupKind::BuckshotChoke => '❖',
+        PowerupKind::RailSlug => '━',
     };
     (ch, col)
 }

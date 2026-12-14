@@ -1,6 +1,6 @@
 [package]
 name = "splits"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "SPLITS — an 8-bit roguelike bullet-hell zombie shooter with pre-launch settings window and chiptune audio"
 license = "MIT"

@@ -14,7 +14,7 @@ const SAVE_VERSION: u32 = 1;
 /// Minimum and maximum scarcity multipliers on the Master Drop Sheet.
 pub const DROP_MULT_MIN: f32 = 0.55;
 pub const DROP_MULT_MAX: f32 = 2.00;
-const DROP_SMOOTHING_PRIOR: f32 = 4.0;
+const DROP_SMOOTHING_PRIOR: f32 = 2.0;
 
 /// Persistent Master Drop Sheet tracking how often every item has dropped across runs.
 ///
@@ -48,7 +48,7 @@ impl DropLedger {
         let expected = (total as f32) / (PowerupKind::COUNT as f32);
         let item_count = self.count(kind) as f32;
         let ratio = (expected + DROP_SMOOTHING_PRIOR) / (item_count + DROP_SMOOTHING_PRIOR);
-        ratio.powf(0.75).clamp(DROP_MULT_MIN, DROP_MULT_MAX)
+        ratio.powf(0.85).clamp(DROP_MULT_MIN, DROP_MULT_MAX)
     }
 
     /// Records a newly spawned drop on the Master Sheet and returns the multiplier it rolled with.

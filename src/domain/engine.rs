@@ -3,16 +3,18 @@
 
 use std::f32::consts::{PI, TAU};
 
+use crate::domain::boss_gen::{generate_procedural_boss, BossTemplate, ProceduralBossProfile};
 use crate::domain::config::{
     biome_spec, challenge_spec, class_spec, enemy_damage_for_time, enemy_hp_time_multiplier,
     enemy_spec, powerup_spec, time_damage_multiplier, wave_hp_multiplier, weapon_spec,
     zombie_color_affinity, ARENA_HEIGHT, ARENA_WIDTH, MAX_ACTIVE_ENEMIES, MAX_BLOOD_DECALS,
-    MAX_ENEMY_BULLETS, MAX_FIRE_PATCHES, MAX_PARTICLES, MAX_PICKUPS, MAX_PLAYER_BULLETS,
+    MAX_DRONES, MAX_ENEMY_BULLETS, MAX_FIRE_PATCHES, MAX_PARTICLES, MAX_PICKUPS,
+    MAX_PLAYER_BULLETS,
 };
 use crate::domain::profile::Profile;
 use crate::domain::state::{
-    BloodDecal, Enemy, EnemyBullet, EnemyBulletStyle, EnvFeatureKind, EnvFeatureState, FirePatch,
-    GameState, LightSource, Particle, ParticleKind, Pickup, PlayerBullet, PowerupCard,
+    BloodDecal, Drone, Enemy, EnemyBullet, EnemyBulletStyle, EnvFeatureKind, EnvFeatureState,
+    FirePatch, GameState, LightSource, Particle, ParticleKind, Pickup, PlayerBullet, PowerupCard,
 };
 use crate::domain::types::{
     ClassId, EnemyKind, MoveInput, PowerupKind, RainbowColor, Vec2, WeaponId,
@@ -39,6 +41,7 @@ pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
     update_wave_spawner(state, dt);
     update_auto_fire(state, dt);
     update_blade_and_fire_powers(state, dt);
+    update_drones(state, dt);
     update_player_bullets(state, dt);
     update_fire_patches(state, dt);
     update_env_features(state, dt);
@@ -54,12 +57,13 @@ pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
 
 /// Collects every active dynamic light source in the arena:
 /// player lantern ring, zombie torches, roaring fire pools, spinning blood blades,
-/// rainbow pickups & rare light beacons, colored ammo, active biome features,
-/// orbital guards, and bright glow particles.
+/// autonomous hunter-seeker drones, rainbow pickups & rare light beacons, colored ammo,
+/// hypersonic rail beams, active biome features, orbital guards, and bright glow particles.
 #[must_use]
 pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
     let mut lights = Vec::with_capacity(
         1 + state.enemies.len()
+            + state.drones.len()
             + state.pickups.len()
             + state.env_features.len()
             + state.fire_patches.len()
@@ -74,7 +78,7 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         rgb: state.player.lantern_rgb,
     });
 
-    // 2. Orbital Guard indigo shields & Whirling Blood Scythes cast vivid light around the player.
+    // 2. Orbital Guard indigo shields, Whirling Blood Scythes, and Hunter-Seeker Drones.
     for orb in state.player.orbit_positions() {
         lights.push(LightSource {
             pos: orb,
@@ -91,6 +95,14 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
             rgb: [255, 42, 72],
         });
     }
+    for drone in &state.drones {
+        lights.push(LightSource {
+            pos: drone.pos,
+            radius: 3.1,
+            intensity: 0.85,
+            rgb: [96, 238, 255],
+        });
+    }
 
     // 3. Roaring ground Fire Patches cast warm flickering pools of firelight!
     for fire in &state.fire_patches {
@@ -104,7 +116,7 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         });
     }
 
-    // 4. Flickering torches held by zombies!
+    // 4. Flickering torches held by zombies & blended procedural boss auras!
     for enemy in &state.enemies {
         if !enemy.carries_torch {
             continue;
@@ -112,14 +124,23 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         let spec = enemy_spec(enemy.kind);
         let flicker = 0.88 + 0.16 * (state.elapsed * 9.5 + enemy.torch_phase).sin();
         let chill_dim = if enemy.chill_timer > 0.0 { 0.65 } else { 1.0 };
+        let base_rgb = enemy
+            .boss_profile
+            .as_ref()
+            .map_or(spec.torch_rgb, |p| p.aura_rgb);
+        let extra_r = if enemy.boss_profile.is_some() {
+            1.2
+        } else {
+            0.0
+        };
         lights.push(LightSource {
             pos: enemy.pos + Vec2::new(0.45, -0.25),
-            radius: spec.torch_radius * flicker * chill_dim,
-            intensity: 0.82 * flicker * chill_dim,
+            radius: (spec.torch_radius + extra_r) * flicker * chill_dim,
+            intensity: 0.85 * flicker * chill_dim,
             rgb: if enemy.chill_timer > 0.0 {
                 RainbowColor::Blue.rgb()
             } else {
-                spec.torch_rgb
+                base_rgb
             },
         });
     }
@@ -153,24 +174,32 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         });
     }
 
-    // 7. Rainbow & blade player ammo streaks vivid colored light through the dark!
+    // 7. Rainbow, blade, rail, and seeker player ammo streaks vivid colored light through the dark!
     for b in state.player_bullets.iter().take(56) {
-        let rgb = if b.is_blade {
+        let rgb = if b.is_rail {
+            [156, 240, 255]
+        } else if b.is_missile {
+            [68, 224, 255]
+        } else if b.is_blade {
             [255, 92, 68]
         } else {
             b.color.map_or([210, 224, 245], RainbowColor::rgb)
         };
         lights.push(LightSource {
             pos: b.pos,
-            radius: if b.is_blade || b.applies_burn {
+            radius: if b.is_rail {
+                3.6
+            } else if b.is_blade || b.applies_burn || b.is_missile {
                 2.8
             } else if b.color.is_some() {
                 2.5
             } else {
                 1.55
             },
-            intensity: if b.is_blade || b.applies_burn {
-                0.72
+            intensity: if b.is_rail {
+                1.05
+            } else if b.is_blade || b.applies_burn || b.is_missile {
+                0.76
             } else if b.color.is_some() {
                 0.64
             } else {
@@ -231,14 +260,83 @@ pub fn light_at(state: &GameState, lights: &[LightSource], pos: Vec2) -> (f32, [
     (brightness.clamp(0.0, 1.0), tint)
 }
 
+/// Registers a score-multiplier hit (kill or graze).
+/// The earlier this triggers while `mult_timer` is still high, the larger the multiplier boost!
+pub fn register_multiplier_hit(state: &mut GameState, base_gain: f32) -> f32 {
+    let delta = if state.mult_timer > 0.0 && state.mult_timer_max > 0.0 {
+        let early_ratio = (state.mult_timer / state.mult_timer_max).clamp(0.0, 1.0);
+        // Quadratic early-hit bonus: hitting immediately at full timer grants 3.0x base gain,
+        // whereas hitting near timer expiration grants only 0.35x base gain.
+        base_gain * (0.35 + 2.65 * early_ratio * early_ratio)
+    } else {
+        base_gain * 0.50
+    };
+    state.score_mult = (state.score_mult + delta).min(25.0);
+    state.peak_score_mult = state.peak_score_mult.max(state.score_mult);
+    state.mult_timer = state.mult_timer_max;
+    state.combo = (state.score_mult.floor() as u32).clamp(1, 25);
+    state.combo_timer = state.mult_timer;
+    delta
+}
+
+/// Triggers the `BlinkDash` active phase-blink (`[E]` or Right-Click in GUI).
+/// Returns `true` if the player blinked.
+pub fn trigger_blink_dash(state: &mut GameState) -> bool {
+    if state.game_over || state.pending_cards.is_some() {
+        return false;
+    }
+    if state.player.stack(PowerupKind::BlinkDash) == 0 || state.player.dash_cooldown > 0.0 {
+        return false;
+    }
+    let blink_w = state.player.power_weight(PowerupKind::BlinkDash);
+    let move_dir = if state.player.vel.len_sq() > 1e-3 {
+        state.player.vel.normalized()
+    } else {
+        state.player.facing.normalized()
+    };
+    let dir = if move_dir.len_sq() <= 1e-4 {
+        Vec2::new(1.0, 0.0)
+    } else {
+        move_dir
+    };
+
+    let origin = state.player.pos;
+    let dist = (6.4 + 0.85 * blink_w).min(11.5);
+    let dest = Vec2::new(
+        (origin.x + dir.x * dist).clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN),
+        (origin.y + dir.y * dist).clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN),
+    );
+    state.player.pos = dest;
+    state.player.invuln_timer = state.player.invuln_timer.max(0.45);
+    state.player.dash_cooldown = (3.2 - 0.35 * blink_w).max(1.1);
+    state.player.dash_flash_timer = 0.35;
+    state.player.light_surge_timer = state.player.light_surge_timer.max(2.2);
+
+    clear_enemy_bullets_within(state, dest, 3.6 + 0.35 * blink_w);
+    trigger_env_with_color(state, dest, RainbowColor::Violet, 3.8);
+    spawn_colored_particles(state, origin, ParticleKind::GrazeSpark, [186, 112, 255], 7);
+    spawn_colored_particles(state, dest, ParticleKind::Shockwave, [206, 128, 255], 10);
+    true
+}
+
 fn update_timers(state: &mut GameState, dt: f32) {
     state.player.invuln_timer = (state.player.invuln_timer - dt).max(0.0);
     state.player.light_surge_timer = (state.player.light_surge_timer - dt).max(0.0);
+    state.player.dash_cooldown = (state.player.dash_cooldown - dt).max(0.0);
+    state.player.dash_flash_timer = (state.player.dash_flash_timer - dt).max(0.0);
     state.wave_banner_timer = (state.wave_banner_timer - dt).max(0.0);
     state.shake_timer = (state.shake_timer - dt).max(0.0);
     state.damage_flash_timer = (state.damage_flash_timer - dt).max(0.0);
 
-    if state.combo_timer > 0.0 {
+    if state.mult_timer > 0.0 {
+        state.mult_timer = (state.mult_timer - dt).max(0.0);
+        state.combo_timer = state.mult_timer;
+        if state.mult_timer <= 0.0 {
+            state.score_mult = 1.0;
+            state.combo = 1;
+            state.combo_timer = 0.0;
+        }
+    } else if state.combo_timer > 0.0 {
         state.combo_timer = (state.combo_timer - dt).max(0.0);
         if state.combo_timer <= 0.0 {
             state.combo = 1;
@@ -277,7 +375,10 @@ fn update_player(state: &mut GameState, dt: f32, input: MoveInput) {
     } else {
         1.0
     };
-    let speed = spec.move_speed * speed_mult;
+    let stride_w = state.player.power_weight(PowerupKind::PhantomStride);
+    let wake_w = state.player.power_weight(PowerupKind::SlipstreamWake);
+    let move_power_mult = (1.0 + 0.14 * stride_w + 0.12 * wake_w).min(2.25);
+    let speed = spec.move_speed * speed_mult * move_power_mult;
     state.player.vel = dir.scale(speed);
     state.player.pos = state.player.pos + state.player.vel.scale(dt);
 
@@ -291,6 +392,39 @@ fn update_player(state: &mut GameState, dt: f32, input: MoveInput) {
         .pos
         .y
         .clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN);
+
+    // Movement powerup trails: Phantom Stride afterimages & Slipstream Afterburner fiery wake!
+    if dir.len_sq() > 1e-4 {
+        if stride_w > 0.0 && state.rng.chance(dt * 12.0) {
+            let p = state.player.pos;
+            spawn_colored_particles(state, p, ParticleKind::GrazeSpark, [88, 242, 232], 1);
+        }
+        if state.player.stack(PowerupKind::SlipstreamWake) > 0 {
+            state.player.wake_timer -= dt;
+            if state.player.wake_timer <= 0.0 {
+                state.player.wake_timer = (0.36 - 0.03 * wake_w).max(0.16);
+                let behind = state.player.pos - dir.scale(0.65);
+                spawn_fire_patch(state, behind, 1.15 + 0.14 * wake_w, 2.4, false);
+                trigger_env_with_color(state, behind, RainbowColor::Orange, 1.8);
+            }
+        }
+    }
+
+    // TargetLock smart optics continuously paint the nearest enemy with a glowing laser lock!
+    if state.player.stack(PowerupKind::TargetLock) > 0 {
+        let mut best_d = f32::INFINITY;
+        let mut best_pos = None;
+        for enemy in &state.enemies {
+            let d = state.player.pos.dist_sq(enemy.pos);
+            if d < best_d {
+                best_d = d;
+                best_pos = Some(enemy.pos);
+            }
+        }
+        state.player.locked_target_pos = best_pos;
+    } else {
+        state.player.locked_target_pos = None;
+    }
 
     state.player.orbit_angle = (state.player.orbit_angle + dt * 3.4) % TAU;
     let blade_speed = 5.4 + 0.45 * state.player.power_weight(PowerupKind::BloodScythe);
@@ -309,19 +443,18 @@ fn update_wave_spawner(state: &mut GameState, dt: f32) {
 
     if state.wave_boss_pending && state.wave_spawns_remaining <= 10 {
         state.wave_boss_pending = false;
-        let boss_kind = state.wave_boss_kind.unwrap_or(EnemyKind::BossMarrowKing);
-        spawn_enemy(state, boss_kind, None);
-        let b_name = enemy_spec(boss_kind).name.to_uppercase();
-        state.push_toast(format!("BOSS: {b_name} EMERGES FROM THE DARK!"), false);
-        // Wave 10+: Twin Boss nightmare!
+        let profile = spawn_procedural_boss(state, None);
+        state.push_toast(
+            format!("BOSS: {} {}", profile.name, profile.mix_badge()),
+            false,
+        );
+        // Wave 10+: Twin Procedural Boss nightmare!
         if state.wave >= 10 {
-            let second = match boss_kind {
-                EnemyKind::BossMarrowKing => EnemyKind::BossPyreJuggernaut,
-                EnemyKind::BossPyreJuggernaut => EnemyKind::BossPlagueArchon,
-                _ => EnemyKind::BossMarrowKing,
-            };
-            spawn_enemy(state, second, None);
-            state.push_toast("TWIN BOSSES DESCEND ON THE HORDE!", false);
+            let twin = spawn_procedural_boss(state, None);
+            state.push_toast(
+                format!("TWIN BOSS: {} {}", twin.name, twin.mix_badge()),
+                false,
+            );
         }
         state.shake_timer = 0.40;
     }
@@ -366,7 +499,7 @@ fn pick_enemy_kind(state: &mut GameState) -> EnemyKind {
                 EnemyKind::Spitter
             }
         }
-        // Wave 3: Bloaters join + first Boss (Marrow King).
+        // Wave 3: Bloaters join + first Procedural Boss!
         3 => {
             if roll < 0.56 {
                 EnemyKind::Shambler
@@ -405,6 +538,23 @@ fn pick_enemy_kind(state: &mut GameState) -> EnemyKind {
             }
         }
     }
+}
+
+/// Spawns a procedurally generated boss based on the Master Drop Ledger and current Biome terrain,
+/// mixing 2–3 of the 10 boss templates with a unique procedural name.
+pub fn spawn_procedural_boss(
+    state: &mut GameState,
+    override_pos: Option<Vec2>,
+) -> ProceduralBossProfile {
+    let profile =
+        generate_procedural_boss(&mut state.rng, state.biome, &state.drop_ledger, state.wave);
+    spawn_enemy(state, profile.chassis, override_pos);
+    if let Some(boss) = state.enemies.last_mut() {
+        boss.hp *= profile.hp_mult;
+        boss.max_hp = boss.hp;
+        boss.boss_profile = Some(profile.clone());
+    }
+    profile
 }
 
 /// Spawns a torch-bearing zombie safely outside the player's immediate circle (or at `override_pos`).
@@ -458,6 +608,7 @@ pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<
         torch_phase,
         cauterized: false,
         last_hit_color: None,
+        boss_profile: None,
     });
 }
 
@@ -507,26 +658,39 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
     let orange_weight = state.player.power_weight(PowerupKind::SolarSplit);
     let yellow_weight = state.player.power_weight(PowerupKind::ArcHaste);
     let violet_weight = state.player.power_weight(PowerupKind::VoidSiphon);
+    let target_lock_w = state.player.power_weight(PowerupKind::TargetLock);
+    let hollow_w = state.player.power_weight(PowerupKind::HollowPoint);
+    let gatling_w = state.player.power_weight(PowerupKind::GatlingBarrel);
+    let gatling_stacks = state.player.stack(PowerupKind::GatlingBarrel);
+    let buckshot_stacks = state.player.stack(PowerupKind::BuckshotChoke);
 
     let focus_fire_bonus = if state.player.class == ClassId::Ranger && state.player.focus_active {
         1.20
     } else {
         1.0
     };
-    let rate_mult = c_spec.fire_rate_mult * focus_fire_bonus * (1.0 + 0.22 * yellow_weight);
-    state.player.fire_cooldown = (w_spec.fire_interval / rate_mult).max(0.055);
+    let rate_mult =
+        c_spec.fire_rate_mult * focus_fire_bonus * (1.0 + 0.22 * yellow_weight + 0.28 * gatling_w);
+    state.player.fire_cooldown = (w_spec.fire_interval / rate_mult).max(0.045);
+    state.player.shot_counter = state.player.shot_counter.wrapping_add(1);
 
     let split_stacks = state.player.stack(PowerupKind::SolarSplit);
     let bonus_pellet = if orange_weight >= 2.6 { 1 } else { 0 };
-    let total_pellets = usize::from(w_spec.pellets) + usize::from(split_stacks) + bonus_pellet;
+    let gatling_twin = usize::from(gatling_stacks >= 2);
+    let total_pellets =
+        usize::from(w_spec.pellets) + usize::from(split_stacks) + bonus_pellet + gatling_twin;
     let base_angle = aim_dir.angle();
 
-    let speed_mult = 1.0 + 0.10 * yellow_weight;
+    let speed_mult = 1.0 + 0.10 * yellow_weight + 0.15 * hollow_w;
     let time_dmg = time_damage_multiplier(state.elapsed);
     let light_relic_bonus = 1.0
         + 0.15 * f32::from(state.player.stack(PowerupKind::SolarCrown))
         + 0.20 * f32::from(state.player.stack(PowerupKind::Dawnbreaker));
-    let damage_mult = (1.0 + 0.28 * red_weight) * light_relic_bonus * time_dmg;
+    let damage_mult = (1.0 + 0.28 * red_weight)
+        * (1.0 + 0.32 * hollow_w)
+        * (1.0 + 0.22 * target_lock_w)
+        * light_relic_bonus
+        * time_dmg;
     let pierce = w_spec
         .base_pierce
         .saturating_add(state.player.stack(PowerupKind::VenomPierce));
@@ -539,7 +703,7 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
         || state.player.stack(PowerupKind::HellfireNapalm) > 0;
     let applies_chill = state.player.stack(PowerupKind::GlacialBounce) > 0;
     let is_blade = state.player.weapon == WeaponId::Sawblade;
-    let homing = w_spec.homing_strength + violet_weight * 1.6;
+    let homing = w_spec.homing_strength + violet_weight * 1.6 + target_lock_w * 3.4;
 
     let spread_total = if total_pellets <= 1 {
         0.0
@@ -573,15 +737,58 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
             applies_burn,
             applies_chill,
             is_blade,
+            is_rail: false,
+            is_missile: false,
             chain_level,
             lifetime: w_spec.bullet_lifetime,
             is_spark: false,
             last_hit_enemy: None,
         });
     }
+
+    // Gatling muzzle strobe flashes brighten the dark!
+    if gatling_stacks > 0 && state.player.shot_counter.is_multiple_of(2) {
+        let muzzle = state.player.pos + aim_dir.scale(0.8);
+        spawn_colored_particles(state, muzzle, ParticleKind::FlameEmber, [255, 224, 92], 2);
+    }
+
+    // Trench Buckshot Choke: every 3rd volley erupts a heavy wide shotgun spread!
+    if buckshot_stacks > 0 && state.player.shot_counter.is_multiple_of(3) {
+        let buck_w = state.player.power_weight(PowerupKind::BuckshotChoke);
+        let pellets = 2 + usize::from(buckshot_stacks);
+        let spread = 0.68;
+        for k in 0..pellets {
+            if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
+                break;
+            }
+            let frac = (k as f32) / ((pellets.saturating_sub(1)).max(1) as f32) - 0.5;
+            let angle = base_angle + frac * spread;
+            state.player_bullets.push(PlayerBullet {
+                pos: state.player.pos + Vec2::from_angle(angle).scale(0.65),
+                vel: Vec2::from_angle(angle).scale(24.0 * speed_mult),
+                damage: (11.5 + 3.2 * buck_w) * light_relic_bonus * time_dmg,
+                weapon: WeaponId::Scattergun,
+                color: Some(RainbowColor::Orange),
+                pierce_left: 0,
+                bounces_left: bounces,
+                homing: target_lock_w * 1.2,
+                applies_burn,
+                applies_chill,
+                is_blade: false,
+                is_rail: false,
+                is_missile: false,
+                chain_level: 0,
+                lifetime: 0.72,
+                is_spark: false,
+                last_hit_enemy: None,
+            });
+        }
+        let muzzle = state.player.pos + aim_dir.scale(1.0);
+        spawn_colored_particles(state, muzzle, ParticleKind::FlameEmber, [255, 168, 56], 6);
+    }
 }
 
-/// Triggers periodic Razor Saw Volley bursts and blazing Inferno Nova shockwaves.
+/// Triggers periodic Razor Saw Volley, Inferno Nova, Seeker Micro-Missiles, and Railgun Slugs.
 fn update_blade_and_fire_powers(state: &mut GameState, dt: f32) {
     let time_dmg = time_damage_multiplier(state.elapsed);
     let saw_stacks = state.player.stack(PowerupKind::SawVolley);
@@ -610,6 +817,8 @@ fn update_blade_and_fire_powers(state: &mut GameState, dt: f32) {
                     applies_burn: state.player.stack(PowerupKind::HellfireNapalm) > 0,
                     applies_chill: false,
                     is_blade: true,
+                    is_rail: false,
+                    is_missile: false,
                     chain_level: 0,
                     lifetime: 2.6,
                     is_spark: false,
@@ -652,6 +861,8 @@ fn update_blade_and_fire_powers(state: &mut GameState, dt: f32) {
                     applies_burn: true,
                     applies_chill: false,
                     is_blade: false,
+                    is_rail: false,
+                    is_missile: false,
                     chain_level: 0,
                     lifetime: 0.95,
                     is_spark: true,
@@ -663,6 +874,186 @@ fn update_blade_and_fire_powers(state: &mut GameState, dt: f32) {
             state.player.light_surge_timer = state.player.light_surge_timer.max(2.2);
             spawn_colored_particles(state, origin, ParticleKind::FlameEmber, [255, 198, 48], 14);
         }
+    }
+
+    // TRACKING: Seeker Micro-Missiles launch twisting heat-seeking salvos!
+    let seeker_stacks = state.player.stack(PowerupKind::SeekerSwarm);
+    if seeker_stacks > 0 {
+        state.player.seeker_timer -= dt;
+        if state.player.seeker_timer <= 0.0 && !state.enemies.is_empty() {
+            let seeker_w = state.player.power_weight(PowerupKind::SeekerSwarm);
+            state.player.seeker_timer = (2.05 - 0.18 * seeker_w).max(0.80);
+            let count = 2 + usize::from(seeker_stacks);
+            let base = state.player.facing.angle();
+            let origin = state.player.pos;
+            for k in 0..count {
+                if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
+                    break;
+                }
+                let angle = base + ((k as f32) - (count as f32 - 1.0) * 0.5) * 0.65;
+                state.player_bullets.push(PlayerBullet {
+                    pos: origin + Vec2::from_angle(angle).scale(0.8),
+                    vel: Vec2::from_angle(angle).scale(19.0),
+                    damage: (18.5 + 5.2 * seeker_w) * time_dmg,
+                    weapon: WeaponId::VoltCoil,
+                    color: Some(RainbowColor::Blue),
+                    pierce_left: 0,
+                    bounces_left: 0,
+                    homing: 11.5,
+                    applies_burn: false,
+                    applies_chill: true,
+                    is_blade: false,
+                    is_rail: false,
+                    is_missile: true,
+                    chain_level: 0,
+                    lifetime: 2.8,
+                    is_spark: false,
+                    last_hit_enemy: None,
+                });
+            }
+            spawn_colored_particles(state, origin, ParticleKind::GrazeSpark, [72, 228, 255], 7);
+        }
+    }
+
+    // FIREARM: Hyper-Velocity Rail Slug fires a blinding high-pierce rail bolt!
+    let rail_stacks = state.player.stack(PowerupKind::RailSlug);
+    if rail_stacks > 0 {
+        state.player.rail_timer -= dt;
+        if state.player.rail_timer <= 0.0 {
+            if let Some(aim_dir) = nearest_enemy_direction(state) {
+                let rail_w = state.player.power_weight(PowerupKind::RailSlug);
+                state.player.rail_timer = (2.65 - 0.24 * rail_w).max(1.05);
+                if state.player_bullets.len() < MAX_PLAYER_BULLETS {
+                    let origin = state.player.pos + aim_dir.scale(0.8);
+                    state.player_bullets.push(PlayerBullet {
+                        pos: origin,
+                        vel: aim_dir.scale(44.0),
+                        damage: (42.0 + 14.0 * rail_w) * time_dmg,
+                        weapon: WeaponId::Carbine,
+                        color: Some(RainbowColor::Blue),
+                        pierce_left: 6 + rail_stacks,
+                        bounces_left: 0,
+                        homing: 0.0,
+                        applies_burn: false,
+                        applies_chill: true,
+                        is_blade: false,
+                        is_rail: true,
+                        is_missile: false,
+                        chain_level: 1,
+                        lifetime: 0.90,
+                        is_spark: false,
+                        last_hit_enemy: None,
+                    });
+                    state.player.light_surge_timer = state.player.light_surge_timer.max(1.2);
+                    spawn_colored_particles(
+                        state,
+                        origin,
+                        ParticleKind::LightningArc,
+                        [156, 240, 255],
+                        8,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Updates autonomous `EchoDrones` hunter-seeker drones that chase & zap zombies independently.
+fn update_drones(state: &mut GameState, dt: f32) {
+    let target_count = usize::from(state.player.stack(PowerupKind::EchoDrones)).min(MAX_DRONES);
+    while state.drones.len() < target_count {
+        let idx = state.drones.len();
+        let phase = (idx as f32) * (TAU / target_count.max(1) as f32);
+        let offset = Vec2::from_angle(phase).scale(2.8);
+        state.drones.push(Drone {
+            pos: state.player.pos + offset,
+            vel: Vec2::ZERO,
+            fire_timer: 0.35 + (idx as f32) * 0.15,
+            orbit_phase: phase,
+        });
+    }
+    if state.drones.len() > target_count {
+        state.drones.truncate(target_count);
+    }
+    if state.drones.is_empty() {
+        return;
+    }
+
+    let drone_w = state.player.power_weight(PowerupKind::EchoDrones);
+    let time_dmg = time_damage_multiplier(state.elapsed);
+    let fire_interval = (0.72 - 0.06 * drone_w).max(0.32);
+    let mut shots: Vec<(Vec2, Vec2)> = Vec::new();
+
+    for idx in 0..state.drones.len() {
+        state.drones[idx].orbit_phase = (state.drones[idx].orbit_phase + dt * 2.4) % TAU;
+        let d_pos = state.drones[idx].pos;
+
+        // Pick closest zombie within 22 units of the player, otherwise escort player.
+        let mut best_enemy: Option<Vec2> = None;
+        let mut best_d = 22.0 * 22.0;
+        for enemy in &state.enemies {
+            let dist_player = state.player.pos.dist_sq(enemy.pos);
+            if dist_player < best_d {
+                let d_drone = d_pos.dist_sq(enemy.pos);
+                if d_drone < best_d {
+                    best_d = d_drone;
+                    best_enemy = Some(enemy.pos);
+                }
+            }
+        }
+
+        let desired_pos = if let Some(target) = best_enemy {
+            target + Vec2::from_angle(state.drones[idx].orbit_phase).scale(4.2)
+        } else {
+            state.player.pos + Vec2::from_angle(state.drones[idx].orbit_phase).scale(3.4)
+        };
+        let delta = desired_pos - d_pos;
+        let move_dir = delta.normalized();
+        let speed = if delta.len() > 0.4 { 15.5 } else { 4.0 };
+        state.drones[idx].vel = move_dir.scale(speed);
+        let next = d_pos + state.drones[idx].vel.scale(dt);
+        state.drones[idx].pos = Vec2::new(
+            next.x.clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN),
+            next.y.clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN),
+        );
+
+        state.drones[idx].fire_timer -= dt;
+        if state.drones[idx].fire_timer <= 0.0 {
+            if let Some(target) = best_enemy {
+                let aim = (target - state.drones[idx].pos).normalized();
+                if aim.len_sq() > 1e-4 {
+                    shots.push((state.drones[idx].pos, aim));
+                    state.drones[idx].fire_timer = fire_interval;
+                }
+            } else {
+                state.drones[idx].fire_timer = 0.2;
+            }
+        }
+    }
+
+    for (origin, aim) in shots {
+        if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
+            break;
+        }
+        state.player_bullets.push(PlayerBullet {
+            pos: origin,
+            vel: aim.scale(26.0),
+            damage: (11.5 + 3.0 * drone_w) * time_dmg,
+            weapon: WeaponId::VoltCoil,
+            color: Some(RainbowColor::Yellow),
+            pierce_left: 0,
+            bounces_left: 0,
+            homing: 4.5,
+            applies_burn: false,
+            applies_chill: false,
+            is_blade: false,
+            is_rail: false,
+            is_missile: false,
+            chain_level: 0,
+            lifetime: 1.25,
+            is_spark: true,
+            last_hit_enemy: None,
+        });
     }
 }
 
@@ -827,8 +1218,19 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
         state.player_bullets[i].pos = new_pos;
         state.player_bullets[i].lifetime -= dt;
 
-        // Green ammo leaves glowing luminous spore trails in the darkness!
-        if state.player_bullets[i].color == Some(RainbowColor::Green) && state.rng.chance(dt * 8.0)
+        // Green ammo, fire ammo, missiles, and rail slugs leave glowing luminous trails!
+        if state.player_bullets[i].is_rail && state.rng.chance(dt * 45.0) {
+            spawn_colored_particles(
+                state,
+                new_pos,
+                ParticleKind::LightningArc,
+                [156, 240, 255],
+                1,
+            );
+        } else if state.player_bullets[i].is_missile && state.rng.chance(dt * 18.0) {
+            spawn_colored_particles(state, new_pos, ParticleKind::GrazeSpark, [68, 224, 255], 1);
+        } else if state.player_bullets[i].color == Some(RainbowColor::Green)
+            && state.rng.chance(dt * 8.0)
         {
             spawn_colored_particles(
                 state,
@@ -903,6 +1305,8 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                 let hit_r = enemy.radius
                     + if state.player_bullets[i].is_blade {
                         0.55
+                    } else if state.player_bullets[i].is_rail {
+                        0.48
                     } else {
                         0.35
                     };
@@ -1286,6 +1690,8 @@ fn update_env_features(state: &mut GameState, dt: f32) {
                 applies_burn: color == RainbowColor::Red,
                 applies_chill: color == RainbowColor::Blue,
                 is_blade: false,
+                is_rail: false,
+                is_missile: false,
                 chain_level: u8::from(color == RainbowColor::Yellow),
                 lifetime: 1.4,
                 is_spark: true,
@@ -1481,7 +1887,23 @@ fn update_enemies(state: &mut GameState, dt: f32) {
             }
         };
 
-        let speed = spec.speed * slowed;
+        // Procedural boss template movement flair (e.g., PyreButcher fire trail on any chassis).
+        let (boss_speed_mult, has_pyre_trail) =
+            if let Some(ref prof) = state.enemies[i].boss_profile {
+                (
+                    prof.speed_mult,
+                    prof.templates.contains(&BossTemplate::PyreButcher)
+                        && state.enemies[i].kind != EnemyKind::BossPyreJuggernaut,
+                )
+            } else {
+                (1.0, false)
+            };
+        if has_pyre_trail && state.rng.chance(dt * 1.1) {
+            let fp = state.enemies[i].pos;
+            spawn_fire_patch(state, fp, 1.75, 3.2, true);
+        }
+
+        let speed = spec.speed * slowed * boss_speed_mult;
         state.enemies[i].vel = move_dir.scale(speed);
         let next_pos = state.enemies[i].pos + state.enemies[i].vel.scale(dt);
         state.enemies[i].pos = Vec2::new(
@@ -1503,12 +1925,202 @@ fn update_enemies(state: &mut GameState, dt: f32) {
     }
 }
 
+fn fire_procedural_boss_template(
+    state: &mut GameState,
+    idx: usize,
+    tpl: BossTemplate,
+    enemy_pos: Vec2,
+    to_player_angle: f32,
+    overdrive_speed: f32,
+) {
+    let phase = state.enemies[idx].pattern_phase;
+    let base = state.enemies[idx].pattern_angle;
+    match tpl {
+        BossTemplate::MarrowSpiral => {
+            for arm in 0..6 {
+                let angle = base + (arm as f32) * (TAU / 6.0);
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(7.6 * overdrive_speed),
+                    EnemyBulletStyle::Boss,
+                );
+            }
+            state.enemies[idx].pattern_angle = (base + 0.30) % TAU;
+            state.enemies[idx].fire_timer = 0.58;
+        }
+        BossTemplate::PyreButcher => {
+            for k in -3..=3 {
+                let angle = to_player_angle + (k as f32) * 0.14;
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(10.0 * overdrive_speed),
+                    EnemyBulletStyle::Turret,
+                );
+            }
+            spawn_fire_patch(state, enemy_pos, 2.2, 4.0, true);
+            state.enemies[idx].fire_timer = 0.85;
+        }
+        BossTemplate::ArchonCurtain => {
+            let dir_sign = if phase.is_multiple_of(2) { 1.0 } else { -1.0 };
+            for arm in 0..8 {
+                let angle = base + (arm as f32) * (TAU / 8.0);
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(8.2 * overdrive_speed),
+                    EnemyBulletStyle::Spiral,
+                );
+            }
+            state.enemies[idx].pattern_angle = (base + 0.28 * dir_sign).rem_euclid(TAU);
+            state.enemies[idx].fire_timer = 0.52;
+        }
+        BossTemplate::SawReaper => {
+            for k in -4..=4 {
+                let angle = to_player_angle + (k as f32) * 0.17;
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(10.8 * overdrive_speed),
+                    EnemyBulletStyle::Boss,
+                );
+            }
+            spawn_blood_splatter(state, enemy_pos, true);
+            state.enemies[idx].fire_timer = 0.78;
+        }
+        BossTemplate::StormConduit => {
+            for arm in 0..4 {
+                let angle = base + (arm as f32) * (TAU / 4.0);
+                for tier in [7.2_f32, 10.6_f32] {
+                    spawn_enemy_bullet(
+                        state,
+                        enemy_pos,
+                        Vec2::from_angle(angle).scale(tier * overdrive_speed),
+                        EnemyBulletStyle::Turret,
+                    );
+                }
+            }
+            state.enemies[idx].pattern_angle = (base + 0.42) % TAU;
+            spawn_colored_particles(
+                state,
+                enemy_pos,
+                ParticleKind::LightningArc,
+                [255, 232, 64],
+                5,
+            );
+            state.enemies[idx].fire_timer = 0.62;
+        }
+        BossTemplate::FrostWarden => {
+            for k in 0..12 {
+                let angle = base + (k as f32) * (TAU / 12.0);
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(6.8 * overdrive_speed),
+                    EnemyBulletStyle::Spiral,
+                );
+            }
+            state.enemies[idx].pattern_angle = (base + 0.26) % TAU;
+            state.enemies[idx].fire_timer = 0.82;
+        }
+        BossTemplate::PlagueBroodmother => {
+            for k in -2..=2 {
+                let angle = to_player_angle + (k as f32) * 0.22;
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(8.6 * overdrive_speed),
+                    EnemyBulletStyle::Acid,
+                );
+            }
+            if state.enemies.len() < 24 {
+                let summon = if phase.is_multiple_of(2) {
+                    EnemyKind::Bloater
+                } else {
+                    EnemyKind::Screamer
+                };
+                spawn_enemy(state, summon, Some(enemy_pos + Vec2::new(1.8, -1.0)));
+            }
+            state.enemies[idx].fire_timer = 1.05;
+        }
+        BossTemplate::VoidStalker => {
+            // Phase-skips to a flank around the player and fires a tight violet fan!
+            let blink_angle = to_player_angle + PI + state.rng.range_f32(-0.9, 0.9);
+            let target = Vec2::new(
+                (state.player.pos.x + blink_angle.cos() * 9.0).clamp(3.0, ARENA_WIDTH - 3.0),
+                (state.player.pos.y + blink_angle.sin() * 9.0).clamp(3.0, ARENA_HEIGHT - 3.0),
+            );
+            state.enemies[idx].pos = target;
+            spawn_colored_particles(state, target, ParticleKind::Shockwave, [166, 92, 255], 8);
+            let aim = (state.player.pos - target).angle();
+            for k in -2..=2 {
+                let angle = aim + (k as f32) * 0.13;
+                spawn_enemy_bullet(
+                    state,
+                    target,
+                    Vec2::from_angle(angle).scale(11.4 * overdrive_speed),
+                    EnemyBulletStyle::Bloat,
+                );
+            }
+            state.enemies[idx].fire_timer = 0.95;
+        }
+        BossTemplate::SiegeJuggernaut => {
+            for k in 0..18 {
+                let angle = base + (k as f32) * (TAU / 18.0);
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(6.4 * overdrive_speed),
+                    EnemyBulletStyle::Boss,
+                );
+            }
+            state.enemies[idx].pattern_angle = (base + 0.18) % TAU;
+            state.enemies[idx].fire_timer = 1.02;
+        }
+        BossTemplate::SolarEclipse => {
+            for k in 0..14 {
+                let angle = base + (k as f32) * (TAU / 14.0);
+                spawn_enemy_bullet(
+                    state,
+                    enemy_pos,
+                    Vec2::from_angle(angle).scale(8.8 * overdrive_speed),
+                    EnemyBulletStyle::Turret,
+                );
+            }
+            state.enemies[idx].pattern_angle = (base - 0.24).rem_euclid(TAU);
+            spawn_colored_particles(
+                state,
+                enemy_pos,
+                ParticleKind::FlameEmber,
+                [255, 224, 108],
+                6,
+            );
+            state.enemies[idx].fire_timer = 0.74;
+        }
+    }
+    state.enemies[idx].pattern_phase = phase.wrapping_add(1);
+}
+
 fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
     let enemy_pos = state.enemies[idx].pos;
     let kind = state.enemies[idx].kind;
     let spec = enemy_spec(kind);
     let to_player_angle = (state.player.pos - enemy_pos).angle();
     let overdrive_speed = if state.loadout.overdrive { 1.15 } else { 1.0 };
+
+    // Procedurally mixed bosses rotate cleanly through their 2–3 combined BossTemplates!
+    if let Some(tpl) = state.enemies[idx].boss_profile.as_ref().and_then(|p| {
+        if p.templates.is_empty() {
+            None
+        } else {
+            let phase = state.enemies[idx].pattern_phase as usize;
+            Some(p.templates[phase % p.templates.len()])
+        }
+    }) {
+        fire_procedural_boss_template(state, idx, tpl, enemy_pos, to_player_angle, overdrive_speed);
+        return;
+    }
 
     match kind {
         EnemyKind::Shambler | EnemyKind::Bloater => {
@@ -1744,22 +2356,23 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
     let spec = enemy_spec(dead.kind);
     state.summary.kills = state.summary.kills.saturating_add(1);
 
-    let overdrive_mult = if state.loadout.overdrive { 2 } else { 1 };
-    let score_gain = u64::from(spec.score) * u64::from(state.combo) * overdrive_mult;
+    // Escalate early-hit score multiplier BEFORE awarding kill points so fast kills pay off!
+    let base_mult_gain = if dead.kind.is_boss() { 1.5 } else { 0.45 };
+    register_multiplier_hit(state, base_mult_gain);
+
+    let overdrive_mult = if state.loadout.overdrive { 2.0 } else { 1.0 };
+    let score_gain = ((spec.score as f32) * state.score_mult * overdrive_mult).round() as u64;
     state.summary.score = state.summary.score.saturating_add(score_gain);
-    state.combo = (state.combo + 1).min(20);
-    state.combo_timer = 3.2;
 
     let burst_rgb = dead
         .last_hit_color
         .map_or([102, 214, 96], RainbowColor::rgb);
     spawn_colored_particles(state, dead.pos, ParticleKind::ZombieBurst, burst_rgb, 6);
-    // Every kill leaves a bloody gore splatter — massive if bleeding or boss!
-    spawn_blood_splatter(
-        state,
-        dead.pos,
-        dead.bleed_timer > 0.0 || dead.kind.is_boss(),
-    );
+    // Every kill leaves a bloody gore splatter — massive if bleeding, hollow-point, or boss!
+    let heavy_gore = dead.bleed_timer > 0.0
+        || dead.kind.is_boss()
+        || state.player.stack(PowerupKind::HollowPoint) > 0;
+    spawn_blood_splatter(state, dead.pos, heavy_gore);
 
     // Hellfire Napalm leaves roaring fire pools on slain enemies!
     let napalm = state.player.stack(PowerupKind::HellfireNapalm);
@@ -1802,6 +2415,8 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
                 applies_burn: true,
                 applies_chill: false,
                 is_blade: false,
+                is_rail: false,
+                is_missile: false,
                 chain_level: 0,
                 lifetime: 0.55,
                 is_spark: true,
@@ -1840,14 +2455,17 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
         }
     }
 
-    // Boss death rewards & bullet clear (applies to all 3 Boss archetypes!).
+    // Boss death rewards & bullet clear (applies to all procedural & classic Boss archetypes!).
     if dead.kind.is_boss() {
         state.summary.bosses_defeated = state.summary.bosses_defeated.saturating_add(1);
         state.enemy_bullets.clear();
         state.shake_timer = 0.60;
         state.player.light_surge_timer = 4.5;
         spawn_colored_particles(state, dead.pos, ParticleKind::Shockwave, [255, 212, 59], 16);
-        let b_name = spec.name.to_uppercase();
+        let b_name = dead
+            .boss_profile
+            .as_ref()
+            .map_or_else(|| spec.name.to_uppercase(), |p| p.name.clone());
         state.push_toast(format!("{b_name} FALLS! +3 POWERUP DROPS!"), false);
         for (idx, offset) in [
             Vec2::new(-1.4, 0.0),
@@ -2054,18 +2672,15 @@ fn update_enemy_bullets(state: &mut GameState, dt: f32) {
         {
             state.enemy_bullets[i].grazed = true;
             state.summary.grazes = state.summary.grazes.saturating_add(1);
+            register_multiplier_hit(state, 0.25);
             let graze_points = if state.player.class == ClassId::Arcanist {
-                30
+                30.0
             } else {
-                15
+                15.0
             };
-            let overdrive_mult = if state.loadout.overdrive { 2 } else { 1 };
-            state.summary.score = state
-                .summary
-                .score
-                .saturating_add(graze_points * overdrive_mult);
-            state.combo = (state.combo + 1).min(20);
-            state.combo_timer = 3.2;
+            let overdrive_mult = if state.loadout.overdrive { 2.0 } else { 1.0 };
+            let pts = (graze_points * state.score_mult * overdrive_mult).round() as u64;
+            state.summary.score = state.summary.score.saturating_add(pts);
             if state.player.class == ClassId::Arcanist
                 || state.player.stack(PowerupKind::VoidSiphon) > 0
             {
@@ -2083,20 +2698,28 @@ fn damage_player(state: &mut GameState) {
         return;
     }
 
+    let prev_mult = state.score_mult;
     state.took_damage_this_wave = true;
     state.player.invuln_timer = 1.25;
     state.damage_flash_timer = 0.28;
     state.shake_timer = 0.30;
+    state.score_mult = 1.0;
+    state.mult_timer = 0.0;
     state.combo = 1;
     state.combo_timer = 0.0;
 
     let incoming = enemy_damage_for_time(state.elapsed);
     if state.player.shield > 0 {
         state.player.shield -= 1;
-        state.push_toast("SHIELD ABSORBED HIT!", false);
+        state.push_toast("SHIELD ABSORBED HIT! MULTIPLIER RESET!", false);
     } else {
         state.player.hp -= incoming;
-        if incoming > 1 {
+        if prev_mult >= 1.25 {
+            state.push_toast(
+                format!("HIT! MULTIPLIER x{prev_mult:.1} RESET TO x1.0!"),
+                false,
+            );
+        } else if incoming > 1 {
             state.push_toast(format!("HEAVY HIT! -{incoming} HP (TIME SCALING)"), false);
         }
     }
