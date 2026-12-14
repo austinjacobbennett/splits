@@ -1,0 +1,16 @@
+{
+  "$comment": "Copy to .mcp.json (gitignored) and populate environment variables in your shell or .env. Prefer read-only permissions by default.",
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
+      }
+    },
+    "postgres-readonly": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_READONLY_URL}"]
+    }
+  }
+}

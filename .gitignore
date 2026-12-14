@@ -1,0 +1,39 @@
+# Secrets & local environment overrides (never commit)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.mcp.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local personal agent overrides & scratch state
+CLAUDE.local.md
+AGENTS.local.md
+.agents/local/
+.scratch/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Common build, cache, and dependency directories
+node_modules/
+dist/
+build/
+coverage/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+target/
+**/*.rs.bk
