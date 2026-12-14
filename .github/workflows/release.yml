@@ -42,15 +42,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release splits.exe (with embedded 8-bit icon & PE metadata)
         run: cargo build --release
+      - name: Check if Azure Trusted Signing secrets are configured
+        id: sign_check
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+        run: |
+          if ($env:AZURE_CLIENT_ID -and $env:AZURE_SIGNING_ENDPOINT) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
       - name: Azure Login (optional code signing)
-        if: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        if: steps.sign_check.outputs.enabled == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Sign splits.exe with Azure Trusted Signing (optional)
-        if: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        if: steps.sign_check.outputs.enabled == 'true'
         uses: azure/trusted-signing-action@v0.5.7
         with:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
