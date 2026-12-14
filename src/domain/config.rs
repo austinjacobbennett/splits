@@ -4,9 +4,13 @@ use crate::domain::types::{
     BiomeKind, ChallengeId, ClassId, EnemyKind, PowerupKind, RainbowColor, WeaponId,
 };
 
-/// Logical arena dimensions in world units.
-pub const ARENA_WIDTH: f32 = 34.0;
-pub const ARENA_HEIGHT: f32 = 22.0;
+/// Expansive scrolling world dimensions in world units (~48x larger than a single screen).
+pub const ARENA_WIDTH: f32 = 240.0;
+pub const ARENA_HEIGHT: f32 = 160.0;
+
+/// Visible camera viewport dimensions in world units.
+pub const VIEWPORT_WIDTH: f32 = 34.0;
+pub const VIEWPORT_HEIGHT: f32 = 22.0;
 
 /// Fixed simulation step (30 Hz).
 pub const FIXED_DT: f32 = 1.0 / 30.0;
@@ -15,11 +19,40 @@ pub const FIXED_DT: f32 = 1.0 / 30.0;
 pub const BASE_PLAYER_LIGHT_RADIUS: f32 = 4.3;
 pub const MAX_PLAYER_LIGHT_RADIUS: f32 = 14.5;
 
+/// Player & environment outgoing damage multiplier that scales smoothly with elapsed run time.
+///
+/// Starts at `1.00x` at `t = 0s` and increases by `+0.40x` every 60 seconds survived.
+#[must_use]
+pub fn time_damage_multiplier(elapsed_secs: f32) -> f32 {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return 1.0;
+    }
+    1.0 + (elapsed_secs / 60.0) * 0.40
+}
+
+/// Incoming zombie damage per hit that escalates over run time (1 -> 2 at 2:30 -> 3 at 5:00 -> 4 at 7:30+).
+#[must_use]
+pub fn enemy_damage_for_time(elapsed_secs: f32) -> i32 {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return 1;
+    }
+    1 + ((elapsed_secs / 150.0).floor() as i32).min(3)
+}
+
+/// Zombie HP time-scaling multiplier (+25% per minute elapsed) to match escalating player power.
+#[must_use]
+pub fn enemy_hp_time_multiplier(elapsed_secs: f32) -> f32 {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return 1.0;
+    }
+    1.0 + (elapsed_secs / 60.0) * 0.25
+}
+
 /// Maximum entity caps to guarantee bounded memory and deterministic frame times.
 pub const MAX_PLAYER_BULLETS: usize = 240;
 pub const MAX_ENEMY_BULLETS: usize = 360;
 pub const MAX_PARTICLES: usize = 160;
-pub const MAX_PICKUPS: usize = 48;
+pub const MAX_PICKUPS: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ClassSpec {

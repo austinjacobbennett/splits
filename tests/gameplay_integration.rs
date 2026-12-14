@@ -249,7 +249,8 @@ fn rainbow_colors_affect_different_zombies_differently_and_red_cauterizes_bloate
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 77, 0);
     state.wave_spawns_remaining = 0;
     apply_powerup(&mut state, PowerupKind::CrimsonPower);
-    spawn_enemy(&mut state, EnemyKind::Bloater, Some(Vec2::new(20.0, 11.0)));
+    let bloater_pos = state.player.pos + Vec2::new(3.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Bloater, Some(bloater_pos));
     state.enemies[0].hp = 10.0;
     state.player.fire_cooldown = 0.0;
 
@@ -310,7 +311,7 @@ fn different_biomes_react_to_rainbow_ammo_and_colored_pickups() {
     spawn_enemy(
         &mut ossuary,
         EnemyKind::Shambler,
-        Some(Vec2::new(15.0, 8.0)),
+        Some(prism_pos + Vec2::new(4.0, 0.0)),
     );
     engine::step(&mut ossuary, FIXED_DT, MoveInput::default());
     assert!(
@@ -327,7 +328,8 @@ fn powerup_pickups_from_zombies_directly_power_up_player_weapons() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 42, 0);
     state.wave_spawns_remaining = 0;
 
-    spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(24.0, 11.0)));
+    let target_pos = state.player.pos + Vec2::new(7.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Shambler, Some(target_pos));
 
     state.player.fire_cooldown = 0.0;
     engine::step(&mut state, FIXED_DT, MoveInput::default());
@@ -366,7 +368,8 @@ fn bloater_death_spawns_radial_bullet_ring_and_graze_rewards_close_dodges() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Arcanist), 99, 0);
     state.wave_spawns_remaining = 0;
 
-    spawn_enemy(&mut state, EnemyKind::Bloater, Some(Vec2::new(22.0, 11.0)));
+    let bloater_pos = state.player.pos + Vec2::new(5.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Bloater, Some(bloater_pos));
     state.enemies[0].hp = 0.2;
     state.enemies[0].burn_timer = 1.0;
 
@@ -441,7 +444,8 @@ fn pyro_passive_spawns_wildfire_sparks_on_burning_zombie_death() {
     state.wave_spawns_remaining = 0;
     state.player.fire_cooldown = 10.0;
 
-    spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(20.0, 11.0)));
+    let zombie_pos = state.player.pos + Vec2::new(3.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Shambler, Some(zombie_pos));
     state.enemies[0].hp = 0.1;
     state.enemies[0].burn_timer = 2.0;
 
@@ -654,12 +658,10 @@ fn all_tui_screens_render_cleanly_without_panics() {
     assert!(canvas.render_ansi().contains("First Blood"));
 
     let mut state = GameState::new(loadout, 77, profile.completed_mask);
-    spawn_enemy(
-        &mut state,
-        EnemyKind::BossMarrowKing,
-        Some(Vec2::new(17.0, 6.0)),
-    );
-    spawn_pickup(&mut state, Vec2::new(10.0, 10.0), PowerupKind::SolarSplit);
+    let boss_pos = state.player.pos + Vec2::new(0.0, -5.0);
+    let pickup_pos = state.player.pos + Vec2::new(-5.0, -1.0);
+    spawn_enemy(&mut state, EnemyKind::BossMarrowKing, Some(boss_pos));
+    spawn_pickup(&mut state, pickup_pos, PowerupKind::SolarSplit);
     state.player.focus_active = true;
     draw_gameplay(&mut canvas, &state, false);
     assert!(canvas.render_ansi().contains("THE MARROW KING"));
@@ -678,15 +680,12 @@ fn boss_defeat_unlocks_kingslayer_clears_bullets_and_drops_three_powerups() {
     state.wave_spawns_remaining = 0;
     state.wave_boss_pending = false;
 
-    spawn_enemy(
-        &mut state,
-        EnemyKind::BossMarrowKing,
-        Some(Vec2::new(17.0, 6.0)),
-    );
+    let boss_pos = state.player.pos + Vec2::new(0.0, -5.0);
+    spawn_enemy(&mut state, EnemyKind::BossMarrowKing, Some(boss_pos));
     state.enemies[0].hp = 0.1;
     state.enemies[0].burn_timer = 1.0;
     state.enemy_bullets.push(EnemyBullet {
-        pos: Vec2::new(10.0, 10.0),
+        pos: state.player.pos + Vec2::new(-5.0, -1.0),
         vel: Vec2::new(1.0, 0.0),
         radius: 0.3,
         lifetime: 3.0,
@@ -711,8 +710,10 @@ fn chain_lightning_cryo_and_void_siphon_work_as_designed() {
     apply_powerup(&mut state, PowerupKind::VoidSiphon);
     state.player.hp = 2;
 
-    spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(20.0, 11.0)));
-    spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(23.0, 11.0)));
+    let z1 = state.player.pos + Vec2::new(3.0, 0.0);
+    let z2 = state.player.pos + Vec2::new(6.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Shambler, Some(z1));
+    spawn_enemy(&mut state, EnemyKind::Shambler, Some(z2));
     let hp_second_before = state.enemies[1].hp;
 
     state.player.fire_cooldown = 0.0;
@@ -740,7 +741,8 @@ fn chain_lightning_cryo_and_void_siphon_work_as_designed() {
         style: EnemyBulletStyle::Spiral,
         grazed: false,
     });
-    spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(25.0, 11.0)));
+    let z3 = state.player.pos + Vec2::new(8.0, 0.0);
+    spawn_enemy(&mut state, EnemyKind::Shambler, Some(z3));
     state.enemies[0].hp = 0.1;
     state.enemies[0].burn_timer = 1.0;
 
@@ -810,4 +812,245 @@ fn procedural_wav_encoder_and_window_icon_produce_valid_binary_assets() {
     assert!(icon.small.iter().any(|&b| b != 0));
     assert!(icon.medium.iter().any(|&b| b != 0));
     assert!(icon.big.iter().any(|&b| b != 0));
+}
+
+#[test]
+fn huge_world_map_has_seed_deterministic_landmarks_and_scrolling_camera() {
+    use splits::domain::config::{VIEWPORT_HEIGHT, VIEWPORT_WIDTH};
+    use splits::domain::types::parse_or_hash_seed;
+
+    const {
+        assert!(ARENA_WIDTH >= 200.0 && ARENA_HEIGHT >= 140.0);
+    }
+
+    // Numeric seeds parse literally; word seeds hash deterministically; empty seed produces non-zero fallback.
+    assert_eq!(parse_or_hash_seed("987654321"), 987_654_321);
+    assert_eq!(
+        parse_or_hash_seed("NIGHTFALL-42"),
+        parse_or_hash_seed("  NIGHTFALL-42  ")
+    );
+    assert_ne!(
+        parse_or_hash_seed("NIGHTFALL-42"),
+        parse_or_hash_seed("NIGHTFALL-43")
+    );
+    assert_ne!(parse_or_hash_seed(""), 0);
+
+    let seed_a = parse_or_hash_seed("CRYPT-ALPHA");
+    let seed_b = parse_or_hash_seed("CRYPT-BETA");
+    let state_a1 = GameState::new(Loadout::default_for_class(ClassId::Ranger), seed_a, 0);
+    let state_a2 = GameState::new(Loadout::default_for_class(ClassId::Ranger), seed_a, 0);
+    let state_b = GameState::new(Loadout::default_for_class(ClassId::Ranger), seed_b, 0);
+
+    assert_eq!(state_a1.seed, seed_a);
+    assert!(
+        state_a1.env_features.len() >= 40,
+        "huge map should populate rich landmarks across the world (got {})",
+        state_a1.env_features.len()
+    );
+    let positions_a1: Vec<Vec2> = state_a1.env_features.iter().map(|f| f.pos).collect();
+    let positions_a2: Vec<Vec2> = state_a2.env_features.iter().map(|f| f.pos).collect();
+    let positions_b: Vec<Vec2> = state_b.env_features.iter().map(|f| f.pos).collect();
+    assert_eq!(
+        positions_a1, positions_a2,
+        "same seed must yield identical map"
+    );
+    assert_ne!(
+        positions_a1, positions_b,
+        "different seeds must scatter landmarks differently"
+    );
+
+    // Landmarks span well beyond a single 34x22 viewport.
+    let min_x = positions_a1
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = positions_a1
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = positions_a1
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = positions_a1
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(max_x - min_x > ARENA_WIDTH * 0.65);
+    assert!(max_y - min_y > ARENA_HEIGHT * 0.65);
+
+    // Camera clamps cleanly at world edges and tracks player smoothly across the center.
+    let mut cam_state = state_a1;
+    let center_cam = cam_state.camera_origin();
+    assert!((center_cam.x - (cam_state.player.pos.x - VIEWPORT_WIDTH * 0.5)).abs() < 1e-4);
+    assert!((center_cam.y - (cam_state.player.pos.y - VIEWPORT_HEIGHT * 0.5)).abs() < 1e-4);
+
+    cam_state.player.pos = Vec2::new(1.0, 1.0);
+    assert_eq!(cam_state.camera_origin(), Vec2::ZERO);
+
+    cam_state.player.pos = Vec2::new(ARENA_WIDTH - 1.0, ARENA_HEIGHT - 1.0);
+    let far_cam = cam_state.camera_origin();
+    assert!((far_cam.x - (ARENA_WIDTH - VIEWPORT_WIDTH)).abs() < 1e-4);
+    assert!((far_cam.y - (ARENA_HEIGHT - VIEWPORT_HEIGHT)).abs() < 1e-4);
+}
+
+#[test]
+fn damage_scales_monotonically_with_elapsed_time_for_player_and_zombies() {
+    use splits::domain::config::{
+        enemy_damage_for_time, enemy_hp_time_multiplier, time_damage_multiplier,
+    };
+
+    assert!((time_damage_multiplier(0.0) - 1.0).abs() < 1e-6);
+    assert!((time_damage_multiplier(-10.0) - 1.0).abs() < 1e-6);
+    assert!((time_damage_multiplier(f32::NAN) - 1.0).abs() < 1e-6);
+    assert!(time_damage_multiplier(60.0) > time_damage_multiplier(0.0) + 0.35);
+    assert!(time_damage_multiplier(180.0) > time_damage_multiplier(60.0));
+    assert!(enemy_hp_time_multiplier(180.0) > enemy_hp_time_multiplier(0.0));
+
+    assert_eq!(enemy_damage_for_time(0.0), 1);
+    assert_eq!(enemy_damage_for_time(149.0), 1);
+    assert_eq!(enemy_damage_for_time(150.0), 2);
+    assert_eq!(enemy_damage_for_time(300.0), 3);
+    assert_eq!(enemy_damage_for_time(450.0), 4);
+    assert_eq!(enemy_damage_for_time(9999.0), 4);
+
+    // Player bullet damage at t=180s is strictly higher than at t=0s.
+    let mut early = GameState::new(Loadout::default_for_class(ClassId::Ranger), 777, 0);
+    early.wave_spawns_remaining = 0;
+    let e_pos = early.player.pos + Vec2::new(6.0, 0.0);
+    spawn_enemy(&mut early, EnemyKind::Shambler, Some(e_pos));
+    early.player.fire_cooldown = 0.0;
+    engine::step(&mut early, FIXED_DT, MoveInput::default());
+    let early_bullet_dmg = early.player_bullets[0].damage;
+
+    let mut late = GameState::new(Loadout::default_for_class(ClassId::Ranger), 777, 0);
+    late.wave_spawns_remaining = 0;
+    late.elapsed = 180.0;
+    let l_pos = late.player.pos + Vec2::new(6.0, 0.0);
+    spawn_enemy(&mut late, EnemyKind::Shambler, Some(l_pos));
+    let late_zombie_hp = late.enemies[0].hp;
+    late.player.fire_cooldown = 0.0;
+    engine::step(&mut late, FIXED_DT, MoveInput::default());
+    let late_bullet_dmg = late.player_bullets[0].damage;
+
+    assert!(
+        late_bullet_dmg > early_bullet_dmg * 2.0,
+        "player bullet damage should scale strongly with time ({early_bullet_dmg} -> {late_bullet_dmg})"
+    );
+    assert!(
+        late_zombie_hp > early.enemies[0].max_hp * 1.5,
+        "zombie HP should also scale over time"
+    );
+
+    // Incoming zombie bullet deals 2 HP at t=160s (instead of 1 HP at t=0s).
+    let mut hurt = GameState::new(Loadout::default_for_class(ClassId::Breacher), 12, 0);
+    hurt.wave_spawns_remaining = 0;
+    hurt.elapsed = 160.0;
+    hurt.player.hp = 6;
+    hurt.enemy_bullets.push(EnemyBullet {
+        pos: hurt.player.pos,
+        vel: Vec2::ZERO,
+        radius: 0.3,
+        lifetime: 2.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    engine::step(&mut hurt, FIXED_DT, MoveInput::default());
+    assert_eq!(hurt.player.hp, 4, "hit at 2:40 should deal 2 HP damage");
+}
+
+#[test]
+fn mid_run_save_slots_roundtrip_full_state_and_reject_corrupt_or_invalid_slots() {
+    use splits::domain::save_slot::{
+        delete_run_slot, list_save_slots, load_run_slot, parse_run, save_run_slot, serialize_run,
+        RunSaveError,
+    };
+
+    let dir = unique_temp_path("saves_dir");
+    let profile_path = dir.join("profile.sav");
+    assert!(fs::create_dir_all(&dir).is_ok());
+
+    let mut loadout = Loadout::default_for_class(ClassId::Arcanist);
+    loadout.starting_biome = BiomeKind::CrystalOssuary;
+    loadout.overdrive = true;
+    let mut state = GameState::new(loadout, 0xDEAD_BEEF_1234, 0b10101);
+    state.wave = 4;
+    state.elapsed = 187.5;
+    state.player.pos = Vec2::new(42.25, 118.75);
+    state.player.hp = 3;
+    state.summary.score = 12_345;
+    state.summary.kills = 48;
+    apply_powerup(&mut state, PowerupKind::SolarSplit);
+    apply_powerup(&mut state, PowerupKind::AstralOrbit);
+    let enemy_pos = state.player.pos + Vec2::new(5.5, -2.0);
+    spawn_enemy(&mut state, EnemyKind::Screamer, Some(enemy_pos));
+    let pickup_pos = state.player.pos + Vec2::new(-3.0, 2.0);
+    spawn_pickup(&mut state, pickup_pos, PowerupKind::VenomPierce);
+
+    // Save to slot 2 and verify slot listing + exact deterministic replay after load!
+    assert!(save_run_slot(&profile_path, 2, &state).is_ok());
+    let listing = list_save_slots(&profile_path);
+    assert!(listing[0].is_none());
+    assert!(listing[2].is_none());
+    let meta = listing[1].as_ref();
+    assert!(meta.is_some());
+    if let Some(m) = meta {
+        assert_eq!(m.slot, 2);
+        assert_eq!(m.seed, 0xDEAD_BEEF_1234);
+        assert_eq!(m.wave, 4);
+        assert_eq!(m.score, 12_345);
+        assert_eq!(m.biome, BiomeKind::CrystalOssuary);
+        assert_eq!(m.hp, 3);
+    }
+
+    let loaded_res = load_run_slot(&profile_path, 2);
+    assert!(loaded_res.is_ok());
+    if let Ok(mut loaded) = loaded_res {
+        assert_eq!(loaded.seed, state.seed);
+        assert_eq!(loaded.wave, state.wave);
+        assert!((loaded.elapsed - state.elapsed).abs() < 1e-4);
+        assert!((loaded.player.pos.x - state.player.pos.x).abs() < 1e-4);
+        assert!((loaded.player.pos.y - state.player.pos.y).abs() < 1e-4);
+        assert_eq!(loaded.enemies.len(), state.enemies.len());
+        assert_eq!(loaded.pickups.len(), state.pickups.len());
+        assert_eq!(loaded.env_features.len(), state.env_features.len());
+        assert_eq!(loaded.drop_ledger, state.drop_ledger);
+
+        // Stepping both original and loaded states produces identical deterministic simulation!
+        let mut original = state.clone();
+        for _ in 0..30 {
+            let input = MoveInput {
+                move_x: 0.6,
+                move_y: -0.8,
+                focus: false,
+            };
+            engine::step(&mut original, FIXED_DT, input);
+            engine::step(&mut loaded, FIXED_DT, input);
+        }
+        assert_eq!(original.summary, loaded.summary);
+        assert!((original.player.pos.x - loaded.player.pos.x).abs() < 1e-3);
+        assert!((original.player.pos.y - loaded.player.pos.y).abs() < 1e-3);
+    }
+
+    // Slot boundary validation & delete.
+    assert!(matches!(
+        save_run_slot(&profile_path, 0, &state),
+        Err(RunSaveError::InvalidSlot(0))
+    ));
+    assert!(matches!(
+        load_run_slot(&profile_path, 4),
+        Err(RunSaveError::InvalidSlot(4))
+    ));
+    assert!(delete_run_slot(&profile_path, 2).is_ok());
+    assert!(list_save_slots(&profile_path)[1].is_none());
+
+    // Malformed save text is cleanly rejected.
+    let serialized = serialize_run(&state);
+    assert!(parse_run(&serialized).is_ok());
+    assert!(parse_run("").is_err());
+    assert!(parse_run("version=999\nseed=1\n").is_err());
+    assert!(parse_run("version=1\nplayer_x=NaN\n").is_err());
+    assert!(parse_run("version=1\nelapsed=-5.0\n").is_err());
+
+    let _ = fs::remove_dir_all(&dir);
 }

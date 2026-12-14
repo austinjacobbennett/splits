@@ -8,7 +8,7 @@ An **8-bit roguelike bullet-hell zombie shooter** built in Rust (`std`-only dete
 2. Double-click **`splits.exe`** (featuring the embedded 8-bit split-skull icon):
    - Opens the **SPLITS Pre-Launch Settings** window first so you can configure **Resolution**, **Windowed / Fullscreen**, **VSync**, **Master / SFX / Music Volume**, and **Graphics Settings** (`CRT Scanlines`, `Bullet Glow`, `Screen Shake`, `Hit Flash`, `Particle Density`) before the game loads.
    - Click **LAUNCH GAME** to save settings and open the dedicated 8-bit graphical game window with chiptune audio.
-   - Challenge unlocks persist to `%APPDATA%\splits\profile.sav` and launcher settings to `%APPDATA%\splits\settings.cfg`.
+   - Challenge unlocks persist to `%APPDATA%\splits\profile.sav`, launcher settings to `%APPDATA%\splits\settings.cfg`, and mid-run saves to `%APPDATA%\splits\run_slot_1.sav`..`run_slot_3.sav`.
 
 > **SmartScreen / Signing:** See [`docs/windows-signing.md`](docs/windows-signing.md) for enabling **Azure Trusted Signing** in GitHub Actions so Windows trusts `splits.exe` with zero SmartScreen prompts (or unblocking / compiling locally).
 
@@ -24,10 +24,11 @@ cargo run --release -- --tui   # Launches the terminal ANSI 8-bit TUI mode
 
 ## Core Loop
 
-- **Auto-Fire Bullet Heaven:** Move with `WASD` / Arrow keys while your weapon auto-targets the nearest zombie. Hold `Shift` or toggle `Space` / `F` for **Focus-Slow**—revealing your glowing hitbox core to weave through bullet curtains and score **Graze** combos.
-- **Zombie-Dropped Powerups Determine Your Powers:** Slain zombies drop glowing powerups (`SPLIT`, `PIERCE`, `CHAIN`, `BOUNCE`, `FROST`, `HASTE`, `ORBIT`, `VAMP`, `HEAL`) that stack up to Lv.5 with bullet-hell synergies.
-- **Classes Determine Starting Weapons:** **Ranger**, **Breacher**, **Pyro**, and **Arcanist** each bring a signature starting weapon, stat profile, and passive ability.
-- **Challenges Unlock Starting Flexibility:** Completing challenges permanently unlocks **Loadout Mixing** (equip any unlocked weapon on any class), the **Sawblade Launcher**, **Starter Powerup Slots #1 & #2**, and **Overdrive Mode**.
+- **Massive 240×160 Scrolling Worlds & Seeds:** Explore a huge 48×-larger scrolling map with 45 seed-deterministic landmarks and an 8-bit Radar Mini-Map. Type any numeric or word **World Seed** in Loadout to share or replay exact layouts.
+- **Mid-Run Save Slots (`[F5]` Quick-Save):** Save and resume up to **3 full mid-run slots** via `[F5]`, the Pause menu (`Save Slot 1/2/3`), or the Title screen's **CONTINUE / SAVES** browser.
+- **Near-Pitch-Black Dynamic Lighting & Rainbow Drops:** Start with only a soft lantern ring while torch-bearing zombies flicker in the dark. Collect **7-color ROYGBIV Rainbow Powerups** that expand light, weapon power, speed, and spread—tracked in a persistent **Master Drop Sheet (`[M]`)** where rarer drops grow stronger (`up to 2.00x`) and frequent drops weaken (`down to 0.55x`).
+- **Time-Scaled Damage & Reactive Biomes:** Player weapon/burn/orbital/hazard damage (`+40%/min`), zombie HP (`+25%/min`), and incoming zombie hit damage (`1 -> 4 HP`) all escalate over elapsed time across 4 reactive biomes (**Overgrown Graveyard**, **Flooded Catacombs**, **Ashen Bog**, and **Crystal Ossuary**).
+- **Classes & Challenge Unlocks:** **Ranger**, **Breacher**, **Pyro**, and **Arcanist** each bring a signature starting weapon and passive; completing challenges unlocks **Loadout Mixing**, the **Sawblade Launcher**, **Starter Powerup Slots #1 & #2**, and **Overdrive Mode**.
 
 ## Verification
 

@@ -347,6 +347,7 @@ pub struct Toast {
 /// Complete mutable simulation state for an active run.
 #[derive(Debug, Clone)]
 pub struct GameState {
+    pub seed: u64,
     pub rng: Rng,
     pub loadout: Loadout,
     pub player: Player,
@@ -395,6 +396,7 @@ impl GameState {
         let player = Player::from_loadout(&loadout);
         let starting_biome = loadout.starting_biome;
         let mut state = Self {
+            seed,
             rng: Rng::new(seed),
             loadout,
             player,
@@ -432,6 +434,18 @@ impl GameState {
         state
     }
 
+    /// Top-left world coordinate of the scrolling camera centered on the player.
+    #[must_use]
+    pub fn camera_origin(&self) -> Vec2 {
+        use crate::domain::config::{VIEWPORT_HEIGHT, VIEWPORT_WIDTH};
+        let max_x = (ARENA_WIDTH - VIEWPORT_WIDTH).max(0.0);
+        let max_y = (ARENA_HEIGHT - VIEWPORT_HEIGHT).max(0.0);
+        Vec2::new(
+            (self.player.pos.x - VIEWPORT_WIDTH * 0.5).clamp(0.0, max_x),
+            (self.player.pos.y - VIEWPORT_HEIGHT * 0.5).clamp(0.0, max_y),
+        )
+    }
+
     pub fn configure_wave(&mut self, wave: u32) {
         self.wave = wave;
         if wave > self.summary.wave_reached {
@@ -452,11 +466,15 @@ impl GameState {
         self.spawn_timer = 0.45;
     }
 
+    /// Procedurally populates the expansive `240x160` world with 45 deterministic seed-driven landmarks.
     pub fn populate_biome_features(&mut self) {
         self.env_features.clear();
         let make = |kind: EnvFeatureKind, x: f32, y: f32, radius: f32| EnvFeature {
             kind,
-            pos: Vec2::new(x, y),
+            pos: Vec2::new(
+                x.clamp(4.0, ARENA_WIDTH - 4.0),
+                y.clamp(4.0, ARENA_HEIGHT - 4.0),
+            ),
             radius,
             state: EnvFeatureState::Dormant,
             state_timer: 0.0,
@@ -465,54 +483,58 @@ impl GameState {
             light_radius: 0.0,
         };
 
-        match self.biome {
-            BiomeKind::OvergrownGraveyard => {
-                self.env_features
-                    .push(make(EnvFeatureKind::Brazier, 9.5, 6.5, 1.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::Brazier, 24.5, 15.5, 1.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::MossPillar, 24.5, 6.5, 1.8));
-                self.env_features
-                    .push(make(EnvFeatureKind::MossPillar, 9.5, 15.5, 1.8));
-                self.env_features
-                    .push(make(EnvFeatureKind::GraveRune, 17.0, 11.0, 1.7));
-            }
-            BiomeKind::FloodedCatacombs => {
-                self.env_features
-                    .push(make(EnvFeatureKind::WaterPool, 10.0, 7.5, 2.6));
-                self.env_features
-                    .push(make(EnvFeatureKind::WaterPool, 24.0, 14.5, 2.6));
-                self.env_features
-                    .push(make(EnvFeatureKind::WaterPool, 17.0, 11.0, 2.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::Brazier, 8.0, 15.5, 1.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::Brazier, 26.0, 6.5, 1.5));
-            }
-            BiomeKind::AshenBog => {
-                self.env_features
-                    .push(make(EnvFeatureKind::TarPit, 10.5, 7.0, 2.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::TarPit, 23.5, 15.0, 2.5));
-                self.env_features
-                    .push(make(EnvFeatureKind::MossPillar, 23.5, 7.0, 2.0));
-                self.env_features
-                    .push(make(EnvFeatureKind::MossPillar, 10.5, 15.0, 2.0));
-                self.env_features
-                    .push(make(EnvFeatureKind::Brazier, 17.0, 11.0, 1.6));
-            }
-            BiomeKind::CrystalOssuary => {
-                self.env_features
-                    .push(make(EnvFeatureKind::PrismObelisk, 10.0, 6.5, 1.7));
-                self.env_features
-                    .push(make(EnvFeatureKind::PrismObelisk, 24.0, 6.5, 1.7));
-                self.env_features
-                    .push(make(EnvFeatureKind::PrismObelisk, 10.0, 15.5, 1.7));
-                self.env_features
-                    .push(make(EnvFeatureKind::PrismObelisk, 24.0, 15.5, 1.7));
-                self.env_features
-                    .push(make(EnvFeatureKind::GraveRune, 17.0, 11.0, 1.8));
+        let mut map_rng = Rng::new(
+            self.seed
+                .wrapping_add(u64::from(self.wave).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
+
+        let palette: &[(EnvFeatureKind, f32)] = match self.biome {
+            BiomeKind::OvergrownGraveyard => &[
+                (EnvFeatureKind::Brazier, 1.6),
+                (EnvFeatureKind::MossPillar, 2.0),
+                (EnvFeatureKind::GraveRune, 1.8),
+            ],
+            BiomeKind::FloodedCatacombs => &[
+                (EnvFeatureKind::WaterPool, 2.8),
+                (EnvFeatureKind::WaterPool, 2.6),
+                (EnvFeatureKind::Brazier, 1.6),
+            ],
+            BiomeKind::AshenBog => &[
+                (EnvFeatureKind::TarPit, 2.7),
+                (EnvFeatureKind::MossPillar, 2.1),
+                (EnvFeatureKind::Brazier, 1.6),
+            ],
+            BiomeKind::CrystalOssuary => &[
+                (EnvFeatureKind::PrismObelisk, 1.8),
+                (EnvFeatureKind::PrismObelisk, 1.8),
+                (EnvFeatureKind::GraveRune, 1.9),
+            ],
+        };
+
+        // 3 guaranteed nearby landmarks around the world's starting sector (invariant across save/load).
+        let center = Vec2::new(ARENA_WIDTH * 0.5, ARENA_HEIGHT * 0.5);
+        let starter_offsets = [
+            Vec2::new(-7.5, -4.5),
+            Vec2::new(7.5, 4.5),
+            Vec2::new(7.5, -5.0),
+        ];
+        for (idx, off) in starter_offsets.iter().enumerate() {
+            let (kind, radius) = palette[idx % palette.len()];
+            self.env_features
+                .push(make(kind, center.x + off.x, center.y + off.y, radius));
+        }
+
+        // 42 additional landmarks stratified across the huge 240x160 world!
+        let cols = 7usize;
+        let rows = 6usize;
+        let cell_w = (ARENA_WIDTH - 12.0) / (cols as f32);
+        let cell_h = (ARENA_HEIGHT - 12.0) / (rows as f32);
+        for r in 0..rows {
+            for c in 0..cols {
+                let x = 6.0 + (c as f32) * cell_w + map_rng.range_f32(2.0, cell_w - 2.0);
+                let y = 6.0 + (r as f32) * cell_h + map_rng.range_f32(2.0, cell_h - 2.0);
+                let (kind, radius) = palette[map_rng.gen_index(palette.len())];
+                self.env_features.push(make(kind, x, y, radius));
             }
         }
     }

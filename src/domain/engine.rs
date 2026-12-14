@@ -4,9 +4,9 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::domain::config::{
-    biome_spec, challenge_spec, class_spec, enemy_spec, powerup_spec, weapon_spec,
-    zombie_color_affinity, ARENA_HEIGHT, ARENA_WIDTH, MAX_ENEMY_BULLETS, MAX_PARTICLES,
-    MAX_PICKUPS, MAX_PLAYER_BULLETS,
+    biome_spec, challenge_spec, class_spec, enemy_damage_for_time, enemy_hp_time_multiplier,
+    enemy_spec, powerup_spec, time_damage_multiplier, weapon_spec, zombie_color_affinity,
+    ARENA_HEIGHT, ARENA_WIDTH, MAX_ENEMY_BULLETS, MAX_PARTICLES, MAX_PICKUPS, MAX_PLAYER_BULLETS,
 };
 use crate::domain::profile::Profile;
 use crate::domain::state::{
@@ -310,13 +310,14 @@ fn pick_enemy_kind(state: &mut GameState) -> EnemyKind {
     }
 }
 
-/// Spawns a torch-bearing zombie safely away from the player (or at `override_pos`).
+/// Spawns a torch-bearing zombie safely outside the player's immediate circle (or at `override_pos`).
 pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<Vec2>) {
     let spec = enemy_spec(kind);
     let pos = override_pos.unwrap_or_else(|| pick_edge_spawn(state));
     let wave_hp_scale = 1.0 + ((state.wave.saturating_sub(1)) as f32) * 0.16;
+    let time_hp_scale = enemy_hp_time_multiplier(state.elapsed);
     let overdrive_scale = if state.loadout.overdrive { 1.15 } else { 1.0 };
-    let hp = spec.base_hp * wave_hp_scale * overdrive_scale;
+    let hp = spec.base_hp * wave_hp_scale * time_hp_scale * overdrive_scale;
     let strafe_dir = if state.rng.chance(0.5) { 1.0 } else { -1.0 };
 
     let id = state.next_enemy_id;
@@ -359,40 +360,30 @@ pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<
 }
 
 fn pick_edge_spawn(state: &mut GameState) -> Vec2 {
-    for _ in 0..8 {
-        let side = state.rng.gen_index(4);
-        let candidate = match side {
-            0 => Vec2::new(state.rng.range_f32(1.0, ARENA_WIDTH - 1.0), 1.0),
-            1 => Vec2::new(
-                state.rng.range_f32(1.0, ARENA_WIDTH - 1.0),
-                ARENA_HEIGHT - 1.0,
-            ),
-            2 => Vec2::new(1.0, state.rng.range_f32(1.0, ARENA_HEIGHT - 1.0)),
-            _ => Vec2::new(
-                ARENA_WIDTH - 1.0,
-                state.rng.range_f32(1.0, ARENA_HEIGHT - 1.0),
-            ),
-        };
-        if candidate.dist_sq(state.player.pos) > 49.0 {
+    // Spawn on a ring just outside the player's active viewport anywhere on the 240x160 world!
+    for _ in 0..10 {
+        let angle = state.rng.range_f32(0.0, TAU);
+        let dist = state.rng.range_f32(13.5, 19.5);
+        let candidate = Vec2::new(
+            (state.player.pos.x + angle.cos() * dist).clamp(1.2, ARENA_WIDTH - 1.2),
+            (state.player.pos.y + angle.sin() * dist).clamp(1.2, ARENA_HEIGHT - 1.2),
+        );
+        if candidate.dist_sq(state.player.pos) > 64.0 {
             return candidate;
         }
     }
-    let corners = [
-        Vec2::new(1.0, 1.0),
-        Vec2::new(ARENA_WIDTH - 1.0, 1.0),
-        Vec2::new(1.0, ARENA_HEIGHT - 1.0),
-        Vec2::new(ARENA_WIDTH - 1.0, ARENA_HEIGHT - 1.0),
-    ];
-    let mut best = corners[0];
-    let mut best_d = -1.0_f32;
-    for corner in corners {
-        let d = corner.dist_sq(state.player.pos);
-        if d > best_d {
-            best_d = d;
-            best = corner;
-        }
-    }
-    best
+    // Safe fallback moving toward the center of the world from corner-camping players.
+    let center = Vec2::new(ARENA_WIDTH * 0.5, ARENA_HEIGHT * 0.5);
+    let away = (center - state.player.pos).normalized();
+    let dir = if away.len_sq() > 1e-4 {
+        away
+    } else {
+        Vec2::new(1.0, 0.0)
+    };
+    Vec2::new(
+        (state.player.pos.x + dir.x * 15.0).clamp(1.2, ARENA_WIDTH - 1.2),
+        (state.player.pos.y + dir.y * 15.0).clamp(1.2, ARENA_HEIGHT - 1.2),
+    )
 }
 
 fn update_auto_fire(state: &mut GameState, dt: f32) {
@@ -429,7 +420,8 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
     let base_angle = aim_dir.angle();
 
     let speed_mult = 1.0 + 0.10 * yellow_weight;
-    let damage_mult = 1.0 + 0.28 * red_weight;
+    let time_dmg = time_damage_multiplier(state.elapsed);
+    let damage_mult = (1.0 + 0.28 * red_weight) * time_dmg;
     let pierce = w_spec
         .base_pierce
         .saturating_add(state.player.stack(PowerupKind::VenomPierce));
@@ -834,6 +826,7 @@ pub fn trigger_env_with_color(
 }
 
 fn update_env_features(state: &mut GameState, dt: f32) {
+    let time_dmg = time_damage_multiplier(state.elapsed);
     let mut refracted_shots: Vec<(Vec2, RainbowColor)> = Vec::new();
     let mut electric_pulses: Vec<Vec2> = Vec::new();
     let mut rune_pulls: Vec<Vec2> = Vec::new();
@@ -853,24 +846,22 @@ fn update_env_features(state: &mut GameState, dt: f32) {
 
         match feat.state {
             EnvFeatureState::Ignited => {
-                // Burns zombies standing near blazing Braziers / Tar Pits.
                 let r_sq = (feat.radius + 1.1) * (feat.radius + 1.1);
                 for enemy in &mut state.enemies {
                     if enemy.pos.dist_sq(feat.pos) <= r_sq {
-                        enemy.hp -= 16.0 * dt;
+                        enemy.hp -= 16.0 * time_dmg * dt;
                         enemy.burn_timer = enemy.burn_timer.max(2.0);
                     }
                 }
             }
             EnvFeatureState::Electrified => {
-                // Zaps zombies wading through electrified water!
                 if feat.action_cooldown <= 0.0 {
                     feat.action_cooldown = 0.45;
                     electric_pulses.push(feat.pos);
                     let r_sq = (feat.radius + 1.4) * (feat.radius + 1.4);
                     for enemy in &mut state.enemies {
                         if enemy.pos.dist_sq(feat.pos) <= r_sq {
-                            enemy.hp -= 14.0;
+                            enemy.hp -= 14.0 * time_dmg;
                             enemy.hit_flash = 0.14;
                             enemy.fire_timer += 0.25;
                         }
@@ -878,7 +869,6 @@ fn update_env_features(state: &mut GameState, dt: f32) {
                 }
             }
             EnvFeatureState::Frozen => {
-                // Deep-chills zombies crossing frozen water/tar.
                 let r_sq = (feat.radius + 1.2) * (feat.radius + 1.2);
                 for enemy in &mut state.enemies {
                     if enemy.pos.dist_sq(feat.pos) <= r_sq {
@@ -887,27 +877,24 @@ fn update_env_features(state: &mut GameState, dt: f32) {
                 }
             }
             EnvFeatureState::Bloomed => {
-                // Bioluminescent spores slow & melt zombies inside the grove.
                 let r_sq = (feat.radius + 1.4) * (feat.radius + 1.4);
                 for enemy in &mut state.enemies {
                     if enemy.pos.dist_sq(feat.pos) <= r_sq {
                         enemy.chill_timer = enemy.chill_timer.max(1.8);
-                        enemy.hp -= 8.0 * dt;
+                        enemy.hp -= 8.0 * time_dmg * dt;
                     }
                 }
             }
             EnvFeatureState::VoidRift => {
-                // Magnetically pulls drops & drains zombies near Grave Runes.
                 rune_pulls.push(feat.pos);
                 let r_sq = (feat.radius + 1.5) * (feat.radius + 1.5);
                 for enemy in &mut state.enemies {
                     if enemy.pos.dist_sq(feat.pos) <= r_sq {
-                        enemy.hp -= 11.0 * dt;
+                        enemy.hp -= 11.0 * time_dmg * dt;
                     }
                 }
             }
             EnvFeatureState::Refracting(color) => {
-                // Charged Crystal Prisms fire refracted rainbow split-bolts at nearby zombies!
                 if feat.action_cooldown <= 0.0 && !state.enemies.is_empty() {
                     feat.action_cooldown = 0.85;
                     refracted_shots.push((feat.pos, color));
@@ -927,7 +914,6 @@ fn update_env_features(state: &mut GameState, dt: f32) {
         );
     }
 
-    // Awakened Grave Runes pull distant pickups toward the player!
     if !rune_pulls.is_empty() {
         for pickup in &mut state.pickups {
             let dir = (state.player.pos - pickup.pos).normalized();
@@ -935,7 +921,6 @@ fn update_env_features(state: &mut GameState, dt: f32) {
         }
     }
 
-    // Fire refracted rainbow prism bolts!
     for (origin, color) in refracted_shots {
         if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
             break;
@@ -954,7 +939,7 @@ fn update_env_features(state: &mut GameState, dt: f32) {
             state.player_bullets.push(PlayerBullet {
                 pos: origin,
                 vel: dir.scale(22.0),
-                damage: 16.0,
+                damage: 16.0 * time_dmg,
                 weapon: state.player.weapon,
                 color: Some(color),
                 pierce_left: 1,
@@ -1055,7 +1040,7 @@ fn update_enemies(state: &mut GameState, dt: f32) {
 
         if state.enemies[i].burn_timer > 0.0 {
             state.enemies[i].burn_timer = (state.enemies[i].burn_timer - dt).max(0.0);
-            state.enemies[i].hp -= 9.5 * dt;
+            state.enemies[i].hp -= 9.5 * time_damage_multiplier(state.elapsed) * dt;
             if state.rng.chance(dt * 4.0) {
                 let p = state.enemies[i].pos;
                 spawn_colored_particles(
@@ -1106,18 +1091,18 @@ fn update_enemies(state: &mut GameState, dt: f32) {
                 }
             }
             EnemyKind::NecroTurret => {
-                let center = Vec2::new(ARENA_WIDTH * 0.5, ARENA_HEIGHT * 0.5);
-                let to_center = center - state.enemies[i].pos;
-                if to_center.len() > 8.5 {
-                    to_center.normalized()
+                if dist > 11.5 {
+                    dir
                 } else {
                     Vec2::ZERO
                 }
             }
             EnemyKind::BossMarrowKing => {
                 let target = Vec2::new(
-                    ARENA_WIDTH * 0.5 + (state.elapsed * 0.7).cos() * 7.5,
-                    ARENA_HEIGHT * 0.28 + (state.elapsed * 0.9).sin() * 3.5,
+                    (state.player.pos.x + (state.elapsed * 0.7).cos() * 8.5)
+                        .clamp(3.0, ARENA_WIDTH - 3.0),
+                    (state.player.pos.y - 5.5 + (state.elapsed * 0.9).sin() * 3.5)
+                        .clamp(3.0, ARENA_HEIGHT - 3.0),
                 );
                 let delta = target - state.enemies[i].pos;
                 if delta.len() > 0.6 {
@@ -1456,7 +1441,9 @@ fn update_orbitals(state: &mut GameState, _dt: f32) {
         return;
     }
     let orb_r = 0.85;
-    let orb_dmg = 14.0 * (1.0 + 0.18 * state.player.power_weight(PowerupKind::AstralOrbit));
+    let orb_dmg = 14.0
+        * (1.0 + 0.18 * state.player.power_weight(PowerupKind::AstralOrbit))
+        * time_damage_multiplier(state.elapsed);
     for orb_pos in orbs {
         let mut bi = 0;
         while bi < state.enemy_bullets.len() {
@@ -1571,11 +1558,15 @@ fn damage_player(state: &mut GameState) {
     state.combo = 1;
     state.combo_timer = 0.0;
 
+    let incoming = enemy_damage_for_time(state.elapsed);
     if state.player.shield > 0 {
         state.player.shield -= 1;
         state.push_toast("SHIELD ABSORBED HIT!", false);
     } else {
-        state.player.hp -= 1;
+        state.player.hp -= incoming;
+        if incoming > 1 {
+            state.push_toast(format!("HEAVY HIT! -{incoming} HP (TIME SCALING)"), false);
+        }
     }
 
     let clear_radius = if state.player.class == ClassId::Breacher {

@@ -2,9 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::domain::config::{
-    challenge_spec, class_spec, enemy_spec, powerup_spec, weapon_spec, ARENA_HEIGHT, ARENA_WIDTH,
-};
+use crate::domain::config::{challenge_spec, class_spec, enemy_spec, powerup_spec, weapon_spec};
 use crate::domain::profile::Profile;
 use crate::domain::state::{EnemyBulletStyle, GameState, ParticleKind};
 use crate::domain::types::{ChallengeId, ClassId, EnemyKind, Loadout, PowerupKind, Vec2, WeaponId};
@@ -836,9 +834,11 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         }
     }
 
+    let cam = state.camera_origin();
+
     // 1. Particles (behind entities).
     for p in &state.particles {
-        if let Some((sx, sy)) = world_to_screen(p.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(p.pos, cam, shake_x) {
             let (ch, col) = match p.kind {
                 ParticleKind::HitSpark => ('*', palette::BULLET_CARBINE),
                 ParticleKind::ZombieBurst => ('%', palette::ENEMY_SHAMBLER),
@@ -859,7 +859,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         if pickup.lifetime < 3.5 && ((pickup.age * 10.0) as u32).is_multiple_of(2) {
             continue;
         }
-        if let Some((sx, sy)) = world_to_screen(pickup.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(pickup.pos, cam, shake_x) {
             let (glyph, col) = powerup_visual(pickup.kind);
             canvas.set_fg(sx, sy, glyph, col, true);
             if sx + 1 < ARENA_ORIGIN_X + ARENA_COLS {
@@ -875,7 +875,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 3. Player bullets.
     for b in &state.player_bullets {
-        if let Some((sx, sy)) = world_to_screen(b.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(b.pos, cam, shake_x) {
             let col = if b.is_spark {
                 palette::ENEMY_BURNING
             } else {
@@ -898,7 +898,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 4. Zombies & Boss.
     for e in &state.enemies {
-        if let Some((sx, sy)) = world_to_screen(e.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(e.pos, cam, shake_x) {
             let col = if e.hit_flash > 0.0 {
                 palette::ENEMY_FLASH
             } else if e.burn_timer > 0.0 && ((state.elapsed * 12.0) as u32).is_multiple_of(2) {
@@ -931,13 +931,13 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 5. Orbital Guard shields.
     for orb in state.player.orbit_positions() {
-        if let Some((sx, sy)) = world_to_screen(orb, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(orb, cam, shake_x) {
             canvas.set_fg(sx, sy, '◉', palette::ORBIT_GUARD, true);
         }
     }
 
     // 6. Player survivor & Focus hitbox core.
-    if let Some((px, py)) = world_to_screen(state.player.pos, shake_x) {
+    if let Some((px, py)) = world_to_screen(state.player.pos, cam, shake_x) {
         let blink_skip =
             state.player.invuln_timer > 0.0 && ((state.elapsed * 18.0) as u32).is_multiple_of(2);
         if !blink_skip {
@@ -963,7 +963,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
 
     // 7. Enemy bullets rendered ON TOP so lethal hazards are never occluded!
     for eb in &state.enemy_bullets {
-        if let Some((sx, sy)) = world_to_screen(eb.pos, shake_x) {
+        if let Some((sx, sy)) = world_to_screen(eb.pos, cam, shake_x) {
             let (ch, col) = match eb.style {
                 EnemyBulletStyle::Acid => ('●', palette::EBULLET_ACID),
                 EnemyBulletStyle::Bloat => ('◈', palette::EBULLET_BLOAT),
@@ -1311,9 +1311,10 @@ pub fn draw_game_over(canvas: &mut Canvas, state: &GameState, profile: &Profile)
     );
 }
 
-fn world_to_screen(pos: Vec2, shake_x: isize) -> Option<(usize, usize)> {
-    let sx = (pos.x / ARENA_WIDTH * (ARENA_COLS as f32)).floor() as isize + shake_x;
-    let sy = (pos.y / ARENA_HEIGHT * (ARENA_ROWS as f32)).floor() as isize;
+fn world_to_screen(pos: Vec2, cam: Vec2, shake_x: isize) -> Option<(usize, usize)> {
+    use crate::domain::config::{VIEWPORT_HEIGHT, VIEWPORT_WIDTH};
+    let sx = ((pos.x - cam.x) / VIEWPORT_WIDTH * (ARENA_COLS as f32)).floor() as isize + shake_x;
+    let sy = ((pos.y - cam.y) / VIEWPORT_HEIGHT * (ARENA_ROWS as f32)).floor() as isize;
     if sx < 0 || sy < 0 || sx >= ARENA_COLS as isize || sy >= ARENA_ROWS as isize {
         return None;
     }

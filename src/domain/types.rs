@@ -137,6 +137,34 @@ impl Rng {
         }
         self.next_f32() < chance
     }
+
+    /// Raw internal PRNG state for lossless mid-run save serialization.
+    #[must_use]
+    pub const fn raw_state(&self) -> u64 {
+        self.state
+    }
+
+    /// Restores PRNG from a saved internal state (non-zero guarded).
+    #[must_use]
+    pub const fn from_raw_state(raw: u64) -> Self {
+        Self::new(raw)
+    }
+}
+
+/// Converts a user-entered seed string (numeric or text phrase) into a deterministic `u64` seed.
+#[must_use]
+pub fn parse_or_hash_seed(input: &str) -> u64 {
+    let trimmed = input.trim();
+    if let Ok(num) = trimmed.parse::<u64>() {
+        return num;
+    }
+    // 64-bit FNV-1a deterministic hash for word/phrase seeds.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in trimmed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 /// All 7 colors of the rainbow (ROYGBIV), governing ammo effects, light color, zombie affinities,
@@ -220,6 +248,27 @@ impl BiomeKind {
             Self::FloodedCatacombs => "Flooded Catacombs",
             Self::AshenBog => "Ashen Bog",
             Self::CrystalOssuary => "Crystal Ossuary",
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::OvergrownGraveyard => "graveyard",
+            Self::FloodedCatacombs => "catacombs",
+            Self::AshenBog => "ashen_bog",
+            Self::CrystalOssuary => "ossuary",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "graveyard" => Some(Self::OvergrownGraveyard),
+            "catacombs" => Some(Self::FloodedCatacombs),
+            "ashen_bog" => Some(Self::AshenBog),
+            "ossuary" => Some(Self::CrystalOssuary),
+            _ => None,
         }
     }
 }
