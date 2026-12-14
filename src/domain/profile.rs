@@ -1,4 +1,4 @@
-//! Meta-progression profile, challenge evaluation, loadout validation, and zero-dep persistence.
+//! Meta-progression profile, Master Drop Sheet (scarcity ledger), challenge evaluation, and persistence.
 
 use std::env;
 use std::fmt;
@@ -10,6 +10,88 @@ use crate::domain::config::class_spec;
 use crate::domain::types::{ChallengeId, ClassId, Loadout, LoadoutError, PowerupKind, WeaponId};
 
 const SAVE_VERSION: u32 = 1;
+
+/// Minimum and maximum scarcity multipliers on the Master Drop Sheet.
+pub const DROP_MULT_MIN: f32 = 0.55;
+pub const DROP_MULT_MAX: f32 = 2.00;
+const DROP_SMOOTHING_PRIOR: f32 = 4.0;
+
+/// Persistent Master Drop Sheet tracking how often every item has dropped across runs.
+///
+/// The more often an item has dropped relative to the average, the weaker its multiplier
+/// (`>= 0.55x`); rarer items grow stronger (`<= 2.00x`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DropLedger {
+    pub counts: [u64; PowerupKind::COUNT],
+}
+
+impl DropLedger {
+    #[must_use]
+    pub fn count(&self, kind: PowerupKind) -> u64 {
+        self.counts[kind.index()]
+    }
+
+    #[must_use]
+    pub fn total_drops(&self) -> u64 {
+        self.counts.iter().copied().sum()
+    }
+
+    /// Computes the live scarcity multiplier for `kind` from current running counts.
+    ///
+    /// Strictly monotonic: if `count(a) > count(b)` then `multiplier_for(a) <= multiplier_for(b)`.
+    #[must_use]
+    pub fn multiplier_for(&self, kind: PowerupKind) -> f32 {
+        let total = self.total_drops();
+        if total == 0 {
+            return 1.0;
+        }
+        let expected = (total as f32) / (PowerupKind::COUNT as f32);
+        let item_count = self.count(kind) as f32;
+        let ratio = (expected + DROP_SMOOTHING_PRIOR) / (item_count + DROP_SMOOTHING_PRIOR);
+        ratio.powf(0.75).clamp(DROP_MULT_MIN, DROP_MULT_MAX)
+    }
+
+    /// Records a newly spawned drop on the Master Sheet and returns the multiplier it rolled with.
+    pub fn record_drop(&mut self, kind: PowerupKind) -> f32 {
+        let mult = self.multiplier_for(kind);
+        let slot = &mut self.counts[kind.index()];
+        *slot = slot.saturating_add(1);
+        mult
+    }
+
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        PowerupKind::ALL
+            .iter()
+            .map(|&k| format!("{}:{}", k.key(), self.count(k)))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn parse_into(&mut self, raw: &str) -> Result<(), ProfileError> {
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        for pair in raw.split(',') {
+            let pair = pair.trim();
+            if pair.is_empty() {
+                continue;
+            }
+            let Some((k, v)) = pair.split_once(':') else {
+                return Err(ProfileError::Malformed(format!(
+                    "invalid drop_counts entry '{pair}'"
+                )));
+            };
+            let parsed: u64 = v.trim().parse().map_err(|_| {
+                ProfileError::Malformed(format!("invalid drop count '{v}' for '{k}'"))
+            })?;
+            if let Some(kind) = PowerupKind::from_key(k.trim()) {
+                self.counts[kind.index()] = parsed;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Summary of a single run's achievements used to evaluate challenges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,7 +105,7 @@ pub struct RunSummary {
     pub score: u64,
 }
 
-/// Persistent player profile tracking completed challenges and lifetime records.
+/// Persistent player profile tracking completed challenges, lifetime records, and Master Drop Sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Profile {
     pub completed_mask: u32,
@@ -31,6 +113,7 @@ pub struct Profile {
     pub best_wave: u32,
     pub total_runs: u32,
     pub total_kills: u64,
+    pub drop_ledger: DropLedger,
 }
 
 #[derive(Debug)]
@@ -79,8 +162,6 @@ impl Profile {
             .count()
     }
 
-    /// Evaluates which new challenges were earned during a run (both mid-run and at run end).
-    /// Returns the list of newly unlocked challenges in canonical order.
     pub fn evaluate_run(&mut self, summary: &RunSummary) -> Vec<ChallengeId> {
         let mut unlocked = Vec::new();
         let checks = [
@@ -100,7 +181,6 @@ impl Profile {
         unlocked
     }
 
-    /// Records final run statistics into lifetime records and unlocks any earned challenges.
     pub fn record_finished_run(&mut self, summary: &RunSummary) -> Vec<ChallengeId> {
         self.total_runs = self.total_runs.saturating_add(1);
         self.total_kills = self.total_kills.saturating_add(u64::from(summary.kills));
@@ -113,12 +193,6 @@ impl Profile {
         self.evaluate_run(summary)
     }
 
-    /// Returns whether `weapon` may be equipped on `class` given unlocked challenges.
-    ///
-    /// - By default, each class can only equip its own signature starting weapon.
-    /// - `FirstBlood` unlocks cross-equipping Carbine & Scattergun on any class.
-    /// - `BulletDancer` unlocks full loadout mixing across all 4 base class weapons.
-    /// - `Kingslayer` unlocks the Sawblade Launcher for every class.
     #[must_use]
     pub fn is_weapon_allowed_for_class(&self, class: ClassId, weapon: WeaponId) -> bool {
         let default_weapon = class_spec(class).starting_weapon;
@@ -138,7 +212,6 @@ impl Profile {
         }
     }
 
-    /// Returns all weapons currently legal to equip on `class`.
     #[must_use]
     pub fn allowed_weapons_for_class(&self, class: ClassId) -> Vec<WeaponId> {
         WeaponId::ALL
@@ -148,7 +221,6 @@ impl Profile {
             .collect()
     }
 
-    /// How many starter powerups may be chosen before Wave 1 (0, 1, or 2).
     #[must_use]
     pub fn starter_powerup_slots(&self) -> usize {
         usize::from(self.is_completed(ChallengeId::Hoarder))
@@ -160,7 +232,6 @@ impl Profile {
         self.is_completed(ChallengeId::GrimReaper)
     }
 
-    /// Single source of truth for validating whether a loadout is legal under this profile.
     pub fn validate_loadout(&self, loadout: &Loadout) -> Result<(), LoadoutError> {
         if !self.is_weapon_allowed_for_class(loadout.class, loadout.weapon) {
             return Err(LoadoutError::WeaponLocked {
@@ -178,7 +249,7 @@ impl Profile {
         }
 
         for &kind in &loadout.starter_powerups {
-            if kind == PowerupKind::Medkit {
+            if kind == PowerupKind::PrismMedkit {
                 return Err(LoadoutError::InvalidStarterPowerup(kind));
             }
         }
@@ -190,7 +261,6 @@ impl Profile {
         Ok(())
     }
 
-    /// Serializes the profile into a deterministic, human-readable text format.
     #[must_use]
     pub fn serialize(&self) -> String {
         let mut completed_keys = Vec::new();
@@ -200,16 +270,16 @@ impl Profile {
             }
         }
         format!(
-            "version={SAVE_VERSION}\nbest_score={}\nbest_wave={}\ntotal_runs={}\ntotal_kills={}\nchallenges={}\n",
+            "version={SAVE_VERSION}\nbest_score={}\nbest_wave={}\ntotal_runs={}\ntotal_kills={}\nchallenges={}\ndrop_counts={}\n",
             self.best_score,
             self.best_wave,
             self.total_runs,
             self.total_kills,
-            completed_keys.join(",")
+            completed_keys.join(","),
+            self.drop_ledger.serialize()
         )
     }
 
-    /// Parses a profile from serialized text. Rejects unsupported versions or corrupt numeric fields.
     pub fn parse(input: &str) -> Result<Self, ProfileError> {
         let mut profile = Self::default();
         let mut saw_version = false;
@@ -269,12 +339,12 @@ impl Profile {
                         if let Some(challenge) = ChallengeId::from_key(token) {
                             profile.complete(challenge);
                         }
-                        // Forward-compatible: ignore unknown challenge keys from newer builds.
                     }
                 }
-                _ => {
-                    // Forward-compatible: ignore unknown keys.
+                "drop_counts" => {
+                    profile.drop_ledger.parse_into(value)?;
                 }
+                _ => {}
             }
         }
 
@@ -287,8 +357,6 @@ impl Profile {
         Ok(profile)
     }
 
-    /// Resolves the default save file path (`%APPDATA%\splits\profile.sav` on Windows,
-    /// `$XDG_DATA_HOME/splits/profile.sav`, or `$HOME/.local/share/splits/profile.sav`).
     #[must_use]
     pub fn default_save_path() -> PathBuf {
         if let Ok(appdata) = env::var("APPDATA") {
@@ -313,7 +381,6 @@ impl Profile {
         PathBuf::from("splits_profile.sav")
     }
 
-    /// Loads profile from disk. Returns a default profile if the file does not exist yet.
     pub fn load_or_default(path: &Path) -> Result<Self, ProfileError> {
         match fs::read_to_string(path) {
             Ok(content) => Self::parse(&content),
@@ -322,7 +389,6 @@ impl Profile {
         }
     }
 
-    /// Saves profile atomically via a sibling temp file + rename so crashes never corrupt unlocks.
     pub fn save(&self, path: &Path) -> Result<(), ProfileError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

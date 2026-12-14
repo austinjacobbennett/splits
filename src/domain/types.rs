@@ -1,11 +1,8 @@
-//! Core value types, identifiers, math primitives, and deterministic RNG.
+//! Core value types, rainbow spectrum, biomes, identifiers, math primitives, and deterministic RNG.
 
 use std::fmt;
 
 /// 2D floating-point vector in logical arena coordinates.
-///
-/// One logical unit equals one terminal row vertically and two terminal columns
-/// horizontally so circular bullet patterns render visually round.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vec2 {
     pub x: f32,
@@ -84,8 +81,6 @@ pub struct Rng {
 }
 
 impl Rng {
-    /// Creates a new RNG from any seed. Zero seeds are mapped to a fixed non-zero constant
-    /// because xorshift64* has a fixed point at 0.
     #[must_use]
     pub const fn new(seed: u64) -> Self {
         let non_zero = if seed == 0 {
@@ -113,8 +108,7 @@ impl Rng {
         (bits as f32) / ((1u32 << 24) as f32)
     }
 
-    /// Returns a float uniformly distributed in `[min, max)`.
-    /// If `min >= max`, returns `min`.
+    /// Returns a float uniformly distributed in `[min, max)`. If `min >= max`, returns `min`.
     #[must_use]
     pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
         if min >= max {
@@ -142,6 +136,91 @@ impl Rng {
             return true;
         }
         self.next_f32() < chance
+    }
+}
+
+/// All 7 colors of the rainbow (ROYGBIV), governing ammo effects, light color, zombie affinities,
+/// and environment reactions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RainbowColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Indigo,
+    Violet,
+}
+
+impl RainbowColor {
+    pub const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Indigo,
+        Self::Violet,
+    ];
+
+    #[must_use]
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Red => [255, 56, 76],
+            Self::Orange => [255, 146, 38],
+            Self::Yellow => [255, 230, 56],
+            Self::Green => [68, 232, 112],
+            Self::Blue => [56, 178, 255],
+            Self::Indigo => [118, 96, 255],
+            Self::Violet => [214, 86, 255],
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Orange => "Orange",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+            Self::Indigo => "Indigo",
+            Self::Violet => "Violet",
+        }
+    }
+}
+
+/// Playable environments that react dynamically to rainbow pickups and colored ammo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BiomeKind {
+    OvergrownGraveyard,
+    FloodedCatacombs,
+    AshenBog,
+    CrystalOssuary,
+}
+
+impl BiomeKind {
+    pub const ALL: [Self; 4] = [
+        Self::OvergrownGraveyard,
+        Self::FloodedCatacombs,
+        Self::AshenBog,
+        Self::CrystalOssuary,
+    ];
+
+    #[must_use]
+    pub const fn for_wave(wave: u32, start_index: usize) -> Self {
+        let idx = (start_index + (wave.saturating_sub(1) as usize)) % Self::ALL.len();
+        Self::ALL[idx]
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OvergrownGraveyard => "Overgrown Graveyard",
+            Self::FloodedCatacombs => "Flooded Catacombs",
+            Self::AshenBog => "Ashen Bog",
+            Self::CrystalOssuary => "Crystal Ossuary",
+        }
     }
 }
 
@@ -222,43 +301,51 @@ impl WeaponId {
     }
 }
 
-/// Powerups dropped by killed zombies. Collecting them defines the player's build and synergies.
+/// Rainbow spectrum powerups dropped by killed zombies (7 ROYGBIV colors + Prismatic Medkit).
+/// Every drop is tracked on the Master Drop Sheet with inverse-frequency scarcity scaling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PowerupKind {
-    SplitShot,
-    Pierce,
-    ChainLightning,
-    Ricochet,
-    CryoRounds,
-    Overclock,
-    OrbitalGuard,
-    VampiricPulse,
-    Medkit,
+    /// RED: More Power (heavy damage + burn; cauterizes Bloaters; ignites Tar/Braziers).
+    CrimsonPower,
+    /// ORANGE: Wider Power (Split Shot fan) + Wider Light ring; ignites Braziers.
+    SolarSplit,
+    /// YELLOW: Faster Power (Overclock fire rate + chain arcs) + Brighter Light; electrifies Water.
+    ArcHaste,
+    /// GREEN: Piercing Power + Luminous Spore trails; blooms Moss slow-lanterns.
+    VenomPierce,
+    /// BLUE: Ricochet + Cryo Chill + Cool Wide Light; freezes Water into radiant ice.
+    GlacialBounce,
+    /// INDIGO: Orbital Guard + Night-Sight outer vision; supercharges Crystal Prisms.
+    AstralOrbit,
+    /// VIOLET: Vampiric Pulse + Homing + Graze/Kill Light Surge; awakens Void Runes.
+    VoidSiphon,
+    /// PRISMATIC WHITE: Instant +1 HP (or Shield) + Full-Spectrum Light Flash.
+    PrismMedkit,
 }
 
 impl PowerupKind {
-    /// Stackable build powerups (excludes instant Medkit).
-    pub const STACKABLE: [Self; 8] = [
-        Self::SplitShot,
-        Self::Pierce,
-        Self::ChainLightning,
-        Self::Ricochet,
-        Self::CryoRounds,
-        Self::Overclock,
-        Self::OrbitalGuard,
-        Self::VampiricPulse,
+    pub const COUNT: usize = 8;
+
+    /// The 7 stackable rainbow spectrum powerups (ROYGBIV).
+    pub const STACKABLE: [Self; 7] = [
+        Self::CrimsonPower,
+        Self::SolarSplit,
+        Self::ArcHaste,
+        Self::VenomPierce,
+        Self::GlacialBounce,
+        Self::AstralOrbit,
+        Self::VoidSiphon,
     ];
 
-    pub const ALL: [Self; 9] = [
-        Self::SplitShot,
-        Self::Pierce,
-        Self::ChainLightning,
-        Self::Ricochet,
-        Self::CryoRounds,
-        Self::Overclock,
-        Self::OrbitalGuard,
-        Self::VampiricPulse,
-        Self::Medkit,
+    pub const ALL: [Self; 8] = [
+        Self::CrimsonPower,
+        Self::SolarSplit,
+        Self::ArcHaste,
+        Self::VenomPierce,
+        Self::GlacialBounce,
+        Self::AstralOrbit,
+        Self::VoidSiphon,
+        Self::PrismMedkit,
     ];
 
     pub const MAX_STACK: u8 = 5;
@@ -266,81 +353,88 @@ impl PowerupKind {
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
-            Self::SplitShot => 0,
-            Self::Pierce => 1,
-            Self::ChainLightning => 2,
-            Self::Ricochet => 3,
-            Self::CryoRounds => 4,
-            Self::Overclock => 5,
-            Self::OrbitalGuard => 6,
-            Self::VampiricPulse => 7,
-            Self::Medkit => 8,
+            Self::CrimsonPower => 0,
+            Self::SolarSplit => 1,
+            Self::ArcHaste => 2,
+            Self::VenomPierce => 3,
+            Self::GlacialBounce => 4,
+            Self::AstralOrbit => 5,
+            Self::VoidSiphon => 6,
+            Self::PrismMedkit => 7,
+        }
+    }
+
+    #[must_use]
+    pub const fn rainbow_color(self) -> Option<RainbowColor> {
+        match self {
+            Self::CrimsonPower => Some(RainbowColor::Red),
+            Self::SolarSplit => Some(RainbowColor::Orange),
+            Self::ArcHaste => Some(RainbowColor::Yellow),
+            Self::VenomPierce => Some(RainbowColor::Green),
+            Self::GlacialBounce => Some(RainbowColor::Blue),
+            Self::AstralOrbit => Some(RainbowColor::Indigo),
+            Self::VoidSiphon => Some(RainbowColor::Violet),
+            Self::PrismMedkit => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn rgb(self) -> [u8; 3] {
+        match self.rainbow_color() {
+            Some(c) => c.rgb(),
+            None => [245, 250, 255],
         }
     }
 
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
-            Self::SplitShot => "split",
-            Self::Pierce => "pierce",
-            Self::ChainLightning => "chain",
-            Self::Ricochet => "bounce",
-            Self::CryoRounds => "frost",
-            Self::Overclock => "haste",
-            Self::OrbitalGuard => "orbit",
-            Self::VampiricPulse => "vamp",
-            Self::Medkit => "heal",
+            Self::CrimsonPower => "red",
+            Self::SolarSplit => "orange",
+            Self::ArcHaste => "yellow",
+            Self::VenomPierce => "green",
+            Self::GlacialBounce => "blue",
+            Self::AstralOrbit => "indigo",
+            Self::VoidSiphon => "violet",
+            Self::PrismMedkit => "prism",
         }
     }
 
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
-            "split" => Some(Self::SplitShot),
-            "pierce" => Some(Self::Pierce),
-            "chain" => Some(Self::ChainLightning),
-            "bounce" => Some(Self::Ricochet),
-            "frost" => Some(Self::CryoRounds),
-            "haste" => Some(Self::Overclock),
-            "orbit" => Some(Self::OrbitalGuard),
-            "vamp" => Some(Self::VampiricPulse),
-            "heal" => Some(Self::Medkit),
+            "red" | "crimson" => Some(Self::CrimsonPower),
+            "orange" | "split" => Some(Self::SolarSplit),
+            "yellow" | "haste" | "chain" => Some(Self::ArcHaste),
+            "green" | "pierce" => Some(Self::VenomPierce),
+            "blue" | "bounce" | "frost" => Some(Self::GlacialBounce),
+            "indigo" | "orbit" => Some(Self::AstralOrbit),
+            "violet" | "vamp" => Some(Self::VoidSiphon),
+            "prism" | "heal" => Some(Self::PrismMedkit),
             _ => None,
         }
     }
 }
 
-/// Zombie archetypes with distinct movement and bullet-hell firing patterns.
+/// Zombie archetypes with distinct movement, torchlight, color affinities, and bullet patterns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnemyKind {
-    /// Relentless melee horde zombie.
     Shambler,
-    /// Keeps mid-distance and fires 3-way aimed acid spreads.
     Spitter,
-    /// Heavy zombie that bursts into an 8-way radial bullet ring on death.
     Bloater,
-    /// Strafes while firing rotating spiral bullet streams.
     Screamer,
-    /// High-HP elite that alternates rotating cross barrages and aimed fans; guarantees a drop.
     NecroTurret,
-    /// Multi-phase Wave Boss (every 3 waves) with spiral curtains, ring bursts, and spawns.
     BossMarrowKing,
 }
 
 /// Persistent challenges whose completion unlocks more starting flexibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChallengeId {
-    /// Reach Wave 3 -> Unlocks cross-equipping Carbine & Scattergun on any class.
     FirstBlood,
-    /// Graze 25 enemy bullets in a single run -> Unlocks full loadout mixing (any class weapon on any class).
     BulletDancer,
-    /// Pick up 12 powerups in a single run -> Unlocks Starter Powerup Slot #1.
     Hoarder,
-    /// Defeat a Wave 3+ Boss -> Unlocks the Sawblade Launcher starting weapon for all classes.
     Kingslayer,
-    /// Clear any wave without taking damage -> Unlocks Starter Powerup Slot #2.
     Untouchable,
-    /// Score 50 zombie kills in a single run -> Unlocks Overdrive Mode (+50% drops, 2x score, faster waves).
     GrimReaper,
 }
 
@@ -399,6 +493,7 @@ pub struct Loadout {
     pub weapon: WeaponId,
     pub starter_powerups: Vec<PowerupKind>,
     pub overdrive: bool,
+    pub starting_biome: BiomeKind,
 }
 
 impl Loadout {
@@ -409,6 +504,7 @@ impl Loadout {
             weapon: crate::domain::config::class_spec(class).starting_weapon,
             starter_powerups: Vec::new(),
             overdrive: false,
+            starting_biome: BiomeKind::OvergrownGraveyard,
         }
     }
 }
@@ -462,7 +558,10 @@ impl fmt::Display for LoadoutError {
                 kind.key()
             ),
             Self::OverdriveLocked => {
-                write!(f, "Overdrive mode is locked — complete the Grim Reaper challenge")
+                write!(
+                    f,
+                    "Overdrive mode is locked — complete the Grim Reaper challenge"
+                )
             }
         }
     }

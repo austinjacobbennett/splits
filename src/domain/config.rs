@@ -1,13 +1,19 @@
-//! Static balance tables and specifications for classes, weapons, powerups, enemies, and challenges.
+//! Static balance tables for classes, weapons, rainbow powerups, zombie affinities, biomes, and challenges.
 
-use crate::domain::types::{ChallengeId, ClassId, EnemyKind, PowerupKind, WeaponId};
+use crate::domain::types::{
+    BiomeKind, ChallengeId, ClassId, EnemyKind, PowerupKind, RainbowColor, WeaponId,
+};
 
-/// Logical arena dimensions in world units (1 unit = 1 row x 2 cols on terminal).
+/// Logical arena dimensions in world units.
 pub const ARENA_WIDTH: f32 = 34.0;
 pub const ARENA_HEIGHT: f32 = 22.0;
 
 /// Fixed simulation step (30 Hz).
 pub const FIXED_DT: f32 = 1.0 / 30.0;
+
+/// Starting player light ring radius (small, softly lit circle in near-pitch darkness).
+pub const BASE_PLAYER_LIGHT_RADIUS: f32 = 4.3;
+pub const MAX_PLAYER_LIGHT_RADIUS: f32 = 14.5;
 
 /// Maximum entity caps to guarantee bounded memory and deterministic frame times.
 pub const MAX_PLAYER_BULLETS: usize = 240;
@@ -54,8 +60,12 @@ pub struct WeaponSpec {
 pub struct PowerupSpec {
     pub kind: PowerupKind,
     pub badge: &'static str,
+    pub color_label: &'static str,
     pub name: &'static str,
-    pub description: &'static str,
+    pub power_summary: &'static str,
+    pub light_summary: &'static str,
+    pub zombie_summary: &'static str,
+    pub env_summary: &'static str,
     pub drop_weight: u32,
 }
 
@@ -69,6 +79,19 @@ pub struct EnemySpec {
     pub score: u32,
     pub drop_chance: f32,
     pub fire_cooldown: f32,
+    pub torch_radius: f32,
+    pub torch_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BiomeSpec {
+    pub kind: BiomeKind,
+    pub name: &'static str,
+    pub subtitle: &'static str,
+    pub floor_a: [u8; 3],
+    pub floor_b: [u8; 3],
+    pub ambient_darkness: f32,
+    pub env_tip: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,7 +148,7 @@ pub const fn class_spec(id: ClassId) -> ClassSpec {
             hitbox_radius: 0.48,
             focus_hitbox_radius: 0.30,
             passive_name: "Wildfire",
-            passive_desc: "Burning zombies burst into 4 ember sparks on death.",
+            passive_desc: "Burning zombies burst into 4 lit ember sparks on death.",
         },
         ClassId::Arcanist => ClassSpec {
             id,
@@ -140,7 +163,7 @@ pub const fn class_spec(id: ClassId) -> ClassSpec {
             hitbox_radius: 0.46,
             focus_hitbox_radius: 0.28,
             passive_name: "Siphon Aura",
-            passive_desc: "Wide powerup magnet; grazing bullets adds double score & focus.",
+            passive_desc: "Wide pickup magnet; grazing bullets adds double score & light.",
         },
     }
 }
@@ -168,7 +191,7 @@ pub const fn weapon_spec(id: WeaponId) -> WeaponSpec {
             id,
             name: "Scattergun",
             short_name: "SCATTER",
-            description: "5-pellet buckshot blast that shreds dense packs.",
+            description: "5-pellet buckshot blast that shreds close packs.",
             fire_interval: 0.62,
             damage: 9.5,
             bullet_speed: 22.0,
@@ -184,7 +207,7 @@ pub const fn weapon_spec(id: WeaponId) -> WeaponSpec {
             id,
             name: "Cinder Lance",
             short_name: "LANCE",
-            description: "Piercing molten bolts that ignite zombies over time.",
+            description: "Piercing molten bolts that ignite zombies and light the dark.",
             fire_interval: 0.44,
             damage: 19.0,
             bullet_speed: 24.0,
@@ -200,7 +223,7 @@ pub const fn weapon_spec(id: WeaponId) -> WeaponSpec {
             id,
             name: "Volt Coil",
             short_name: "VOLT",
-            description: "Homing arc pulses that seek nearby zombies.",
+            description: "Homing arc pulses that seek zombies through darkness.",
             fire_interval: 0.34,
             damage: 13.5,
             bullet_speed: 19.5,
@@ -216,7 +239,7 @@ pub const fn weapon_spec(id: WeaponId) -> WeaponSpec {
             id,
             name: "Sawblade Launcher",
             short_name: "SAWBLADE",
-            description: "Heavy ricocheting blades that slice through lines.",
+            description: "Heavy ricocheting blades that slice through zombie lines.",
             fire_interval: 0.50,
             damage: 21.0,
             bullet_speed: 20.0,
@@ -234,69 +257,117 @@ pub const fn weapon_spec(id: WeaponId) -> WeaponSpec {
 #[must_use]
 pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
     match kind {
-        PowerupKind::SplitShot => PowerupSpec {
+        PowerupKind::CrimsonPower => PowerupSpec {
             kind,
-            badge: "SPLT",
-            name: "Split Shot",
-            description: "+1 extra projectile per volley in a fan spread.",
-            drop_weight: 20,
-        },
-        PowerupKind::Pierce => PowerupSpec {
-            kind,
-            badge: "PRCE",
-            name: "Piercing Rounds",
-            description: "Bullets pass through +1 extra zombie per stack.",
+            badge: "RED",
+            color_label: "RED",
+            name: "Crimson Fury",
+            power_summary: "More Power: +28% bullet damage & burn",
+            light_summary: "Warm crimson flare on hits (+0.6m light)",
+            zombie_summary: "+45% vs Bloaters (halves death ring), 0.85x vs Turrets",
+            env_summary: "Ignites Tar Pits & Braziers into blazing light pools",
             drop_weight: 16,
         },
-        PowerupKind::ChainLightning => PowerupSpec {
+        PowerupKind::SolarSplit => PowerupSpec {
             kind,
-            badge: "VOLT",
-            name: "Chain Lightning",
-            description: "Hits arc electricity to nearby zombies.",
+            badge: "ORG",
+            color_label: "ORANGE",
+            name: "Solar Split",
+            power_summary: "Wider Power: +1 Split Shot projectile fan",
+            light_summary: "Wider Light: +1.6m player lantern ring",
+            zombie_summary: "+35% vs Shamblers + knockback",
+            env_summary: "Lights Ancient Braziers & warms Flooded mist",
+            drop_weight: 16,
+        },
+        PowerupKind::ArcHaste => PowerupSpec {
+            kind,
+            badge: "YLW",
+            color_label: "YELLOW",
+            name: "Arc Overdrive",
+            power_summary: "Faster Power: +22% fire rate + chain arcs",
+            light_summary: "More Light: +22% lantern brightness & beam",
+            zombie_summary: "+40% vs Necro-Turrets & stuns turret volley",
+            env_summary: "Electrifies Water Pools into shockwave flashes",
+            drop_weight: 16,
+        },
+        PowerupKind::VenomPierce => PowerupSpec {
+            kind,
+            badge: "GRN",
+            color_label: "GREEN",
+            name: "Venom Pierce",
+            power_summary: "Piercing Power: bullets pierce +1 zombie",
+            light_summary: "Luminous Spore trails light up corridors",
+            zombie_summary: "+40% vs Screamers; 0.80x vs Acid Spitters",
+            env_summary: "Blooms Moss Pillars & Spores into glowing slow-zones",
             drop_weight: 15,
         },
-        PowerupKind::Ricochet => PowerupSpec {
+        PowerupKind::GlacialBounce => PowerupSpec {
             kind,
-            badge: "BNCE",
-            name: "Ricochet",
-            description: "Player bullets bounce off arena walls (+1 bounce).",
+            badge: "BLU",
+            color_label: "BLUE",
+            name: "Glacial Wave",
+            power_summary: "Ricochet + Cryo Chill slows hordes",
+            light_summary: "Wider Cool Light: +1.2m sapphire lantern",
+            zombie_summary: "+35% vs Acid Spitters; chills death bullets",
+            env_summary: "Freezes Water & cools Tar into reflective glowing ice",
             drop_weight: 15,
         },
-        PowerupKind::CryoRounds => PowerupSpec {
+        PowerupKind::AstralOrbit => PowerupSpec {
             kind,
-            badge: "FRST",
-            name: "Cryo Rounds",
-            description: "Chills zombies, slowing movement & bullet rate.",
+            badge: "IND",
+            color_label: "INDIGO",
+            name: "Astral Orbit",
+            power_summary: "Orbital Shields slice zombies & block bullets",
+            light_summary: "Night-Sight Halo reveals dim outer shadows",
+            zombie_summary: "+45% vs Boss Marrow King & Screamers",
+            env_summary: "Supercharges Prism Obelisks to refract wide beams",
             drop_weight: 14,
         },
-        PowerupKind::Overclock => PowerupSpec {
+        PowerupKind::VoidSiphon => PowerupSpec {
             kind,
-            badge: "HSTE",
-            name: "Overclock",
-            description: "+20% fire rate & faster bullets per stack.",
-            drop_weight: 18,
-        },
-        PowerupKind::OrbitalGuard => PowerupSpec {
-            kind,
-            badge: "ORBT",
-            name: "Orbital Guard",
-            description: "Orbiting shields damage zombies & erase enemy bullets.",
+            badge: "VLT",
+            color_label: "VIOLET",
+            name: "Void Siphon",
+            power_summary: "Vampiric Nova heals + clears bullets + homing",
+            light_summary: "Kills & grazes surge lantern light brightly",
+            zombie_summary: "+35% vs Shamblers & Bloaters (2x vamp charge)",
+            env_summary: "Awakens Grave Runes into glowing UV loot magnets",
             drop_weight: 13,
         },
-        PowerupKind::VampiricPulse => PowerupSpec {
+        PowerupKind::PrismMedkit => PowerupSpec {
             kind,
-            badge: "VAMP",
-            name: "Vampiric Pulse",
-            description: "Every 12 kills heals +1 HP & clears nearby bullets.",
+            badge: "WHT",
+            color_label: "PRISM",
+            name: "Prismatic Medkit",
+            power_summary: "Restores +1 HP (or +1 Shield if full)",
+            light_summary: "Full-spectrum flash illuminates entire arena briefly",
+            zombie_summary: "Briefly staggers nearby zombies",
+            env_summary: "Pulses all nearby Crystal Prisms & Braziers",
             drop_weight: 10,
         },
-        PowerupKind::Medkit => PowerupSpec {
-            kind,
-            badge: "HEAL",
-            name: "Field Medkit",
-            description: "Restores +1 HP (or +1 Shield if already full).",
-            drop_weight: 11,
-        },
+    }
+}
+
+/// Returns the damage multiplier when ammo of `color` hits `enemy`.
+/// Each rainbow color interacts slightly differently with different zombie archetypes.
+#[must_use]
+pub const fn zombie_color_affinity(color: RainbowColor, enemy: EnemyKind) -> f32 {
+    match (color, enemy) {
+        (RainbowColor::Red, EnemyKind::Bloater) => 1.45,
+        (RainbowColor::Red, EnemyKind::NecroTurret) => 0.85,
+        (RainbowColor::Orange, EnemyKind::Shambler) => 1.35,
+        (RainbowColor::Orange, EnemyKind::BossMarrowKing) => 0.90,
+        (RainbowColor::Yellow, EnemyKind::NecroTurret) => 1.40,
+        (RainbowColor::Yellow, EnemyKind::Bloater) => 0.90,
+        (RainbowColor::Green, EnemyKind::Screamer) => 1.40,
+        (RainbowColor::Green, EnemyKind::Spitter) => 0.80,
+        (RainbowColor::Blue, EnemyKind::Spitter) => 1.35,
+        (RainbowColor::Blue, EnemyKind::Shambler) => 0.92,
+        (RainbowColor::Indigo, EnemyKind::BossMarrowKing) => 1.45,
+        (RainbowColor::Indigo, EnemyKind::Screamer) => 1.25,
+        (RainbowColor::Violet, EnemyKind::Shambler) => 1.35,
+        (RainbowColor::Violet, EnemyKind::Bloater) => 1.30,
+        _ => 1.0,
     }
 }
 
@@ -310,8 +381,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             speed: 4.3,
             radius: 0.68,
             score: 25,
-            drop_chance: 0.22,
+            drop_chance: 0.26,
             fire_cooldown: 999.0,
+            torch_radius: 3.1,
+            torch_rgb: [255, 148, 52],
         },
         EnemyKind::Spitter => EnemySpec {
             kind,
@@ -320,8 +393,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             speed: 3.4,
             radius: 0.68,
             score: 45,
-            drop_chance: 0.30,
+            drop_chance: 0.34,
             fire_cooldown: 2.3,
+            torch_radius: 3.3,
+            torch_rgb: [192, 245, 76],
         },
         EnemyKind::Bloater => EnemySpec {
             kind,
@@ -330,8 +405,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             speed: 2.5,
             radius: 0.85,
             score: 65,
-            drop_chance: 0.42,
+            drop_chance: 0.45,
             fire_cooldown: 999.0,
+            torch_radius: 3.7,
+            torch_rgb: [224, 118, 255],
         },
         EnemyKind::Screamer => EnemySpec {
             kind,
@@ -340,8 +417,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             speed: 4.0,
             radius: 0.68,
             score: 75,
-            drop_chance: 0.40,
+            drop_chance: 0.44,
             fire_cooldown: 1.15,
+            torch_radius: 3.4,
+            torch_rgb: [255, 92, 186],
         },
         EnemyKind::NecroTurret => EnemySpec {
             kind,
@@ -352,6 +431,8 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             score: 180,
             drop_chance: 1.0,
             fire_cooldown: 1.35,
+            torch_radius: 4.4,
+            torch_rgb: [255, 118, 64],
         },
         EnemyKind::BossMarrowKing => EnemySpec {
             kind,
@@ -362,6 +443,50 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             score: 1200,
             drop_chance: 1.0,
             fire_cooldown: 0.95,
+            torch_radius: 6.2,
+            torch_rgb: [255, 58, 92],
+        },
+    }
+}
+
+#[must_use]
+pub const fn biome_spec(kind: BiomeKind) -> BiomeSpec {
+    match kind {
+        BiomeKind::OvergrownGraveyard => BiomeSpec {
+            kind,
+            name: "Overgrown Graveyard",
+            subtitle: "Braziers, Moss Pillars & Grave Runes",
+            floor_a: [16, 22, 20],
+            floor_b: [20, 27, 24],
+            ambient_darkness: 0.95,
+            env_tip: "Orange/Red lights Braziers • Green blooms Moss • Violet wakes Runes",
+        },
+        BiomeKind::FloodedCatacombs => BiomeSpec {
+            kind,
+            name: "Flooded Catacombs",
+            subtitle: "Water Pools & Crypt Braziers",
+            floor_a: [14, 18, 28],
+            floor_b: [18, 24, 36],
+            ambient_darkness: 0.96,
+            env_tip: "Yellow electrifies Water • Blue freezes glowing Ice • Orange lights Braziers",
+        },
+        BiomeKind::AshenBog => BiomeSpec {
+            kind,
+            name: "Ashen Bog",
+            subtitle: "Tar Pits & Spore Mounds",
+            floor_a: [24, 18, 20],
+            floor_b: [30, 22, 24],
+            ambient_darkness: 0.95,
+            env_tip: "Red/Orange ignites Tar Pits • Green blooms Spores • Blue crystallizes Tar",
+        },
+        BiomeKind::CrystalOssuary => BiomeSpec {
+            kind,
+            name: "Crystal Ossuary",
+            subtitle: "Prism Obelisks & Bone Altars",
+            floor_a: [20, 16, 30],
+            floor_b: [26, 20, 38],
+            ambient_darkness: 0.97,
+            env_tip: "Any Rainbow color charges Prisms to fire colored light beams & split shots!",
         },
     }
 }

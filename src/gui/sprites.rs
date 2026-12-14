@@ -144,7 +144,7 @@ pub struct SpriteAtlas {
     pub screamer: Texture2D,
     pub turret: Texture2D,
     pub boss: Texture2D,
-    pub powerups: [Texture2D; 9],
+    pub powerups: [Texture2D; PowerupKind::COUNT],
 }
 
 impl SpriteAtlas {
@@ -327,55 +327,47 @@ impl SpriteAtlas {
         );
 
         let powerups = [
-            // SplitShot
+            // 0: RED — Crimson Fury
             sprite_from_grid(
                 &[
-                    ".OOOOOO.", "OCCCCCC0", "OCW..WCO", "OC.WW.CO", "OC.WW.CO", "OC.WW.CO",
-                    "OCCCCCC0", ".OOOOOO.",
+                    ".OOOOOO.", "ORRRRRRO", "OR.WW.RO", "ORWWWWRO", "OR.WW.RO", "ORW..WRO",
+                    "ORRRRRRO", ".OOOOOO.",
                 ],
                 common_palette,
             ),
-            // Pierce
+            // 1: ORANGE — Solar Split
             sprite_from_grid(
                 &[
-                    ".OOOOOO.", "OYYYYYYO", "OY.W..YO", "OY..WWYO", "OYWWWWYO", "OY..WWYO",
-                    "OYYYYYYO", ".OOOOOO.",
-                ],
-                common_palette,
-            ),
-            // ChainLightning
-            sprite_from_grid(
-                &[
-                    ".OOOOOO.", "OBBBBBBO", "OB..WWBO", "OB.WW.BO", "OBWWWWBO", "OB..W.BO",
-                    "OBBBBBBO", ".OOOOOO.",
-                ],
-                common_palette,
-            ),
-            // Ricochet
-            sprite_from_grid(
-                &[
-                    ".OOOOOO.", "OLLLLLLO", "OL.WW.LO", "OLW..WLO", "OLW..WLO", "OL.WW.LO",
-                    "OLLLLLLO", ".OOOOOO.",
-                ],
-                common_palette,
-            ),
-            // CryoRounds
-            sprite_from_grid(
-                &[
-                    ".OOOOOO.", "OIIIIIIO", "OI.WW.IO", "OIWWWWIO", "OI.WW.IO", "OIW..WIO",
-                    "OIIIIIIO", ".OOOOOO.",
-                ],
-                common_palette,
-            ),
-            // Overclock
-            sprite_from_grid(
-                &[
-                    ".OOOOOO.", "OAAAAAAO", "OAW.W.AO", "OA.W.WAO", "OAW.W.AO", "OA.W.WAO",
+                    ".OOOOOO.", "OAAAAAAO", "OAW..WAO", "OA.WW.AO", "OA.WW.AO", "OA.WW.AO",
                     "OAAAAAAO", ".OOOOOO.",
                 ],
                 common_palette,
             ),
-            // OrbitalGuard
+            // 2: YELLOW — Arc Overdrive
+            sprite_from_grid(
+                &[
+                    ".OOOOOO.", "OYYYYYYO", "OY..WWYO", "OY.WW.YO", "OYWWWWYO", "OY..W.YO",
+                    "OYYYYYYO", ".OOOOOO.",
+                ],
+                common_palette,
+            ),
+            // 3: GREEN — Venom Pierce
+            sprite_from_grid(
+                &[
+                    ".OOOOOO.", "OGGGGGGO", "OG.W..GO", "OG..WWGO", "OGWWWWGO", "OG..WWGO",
+                    "OGGGGGGO", ".OOOOOO.",
+                ],
+                common_palette,
+            ),
+            // 4: BLUE — Glacial Wave
+            sprite_from_grid(
+                &[
+                    ".OOOOOO.", "OBBBBBBO", "OB.WW.BO", "OBWWWWBO", "OB.WW.BO", "OBW..WBO",
+                    "OBBBBBBO", ".OOOOOO.",
+                ],
+                common_palette,
+            ),
+            // 5: INDIGO — Astral Orbit
             sprite_from_grid(
                 &[
                     ".OOOOOO.", "OPPPPPPO", "OP.WW.PO", "OPWPPWPO", "OPWPPWPO", "OP.WW.PO",
@@ -383,19 +375,19 @@ impl SpriteAtlas {
                 ],
                 common_palette,
             ),
-            // VampiricPulse
+            // 6: VIOLET — Void Siphon
             sprite_from_grid(
                 &[
-                    ".OOOOOO.", "ORRRRRRO", "ORW..WRO", "ORWWWWRO", "ORWWWWRO", "OR.WW.RO",
-                    "ORRRRRRO", ".OOOOOO.",
+                    ".OOOOOO.", "OMMMMMMO", "OMW..WMO", "OMWWWWMO", "OMWWWWMO", "OM.WW.MO",
+                    "OMMMMMMO", ".OOOOOO.",
                 ],
                 common_palette,
             ),
-            // Medkit
+            // 7: PRISMATIC WHITE — Prismatic Medkit
             sprite_from_grid(
                 &[
-                    ".OOOOOO.", "OGGGGGGO", "OG.WW.GO", "OGWWWWGO", "OGWWWWGO", "OG.WW.GO",
-                    "OGGGGGGO", ".OOOOOO.",
+                    ".OOOOOO.", "OWWWWWWO", "OW.CC.WO", "OWCCCCWO", "OWCCCCWO", "OW.CC.WO",
+                    "OWWWWWWO", ".OOOOOO.",
                 ],
                 common_palette,
             ),

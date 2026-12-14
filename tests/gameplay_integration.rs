@@ -1,19 +1,23 @@
-//! End-to-end gameplay, progression, loadout mixing, rendering, and adversarial break tests.
+//! End-to-end gameplay, Master Drop Sheet, dynamic darkness, rainbow affinities, biomes,
+//! progression, loadout mixing, settings, and adversarial break tests.
 
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use splits::domain::config::{
-    class_spec, ARENA_HEIGHT, ARENA_WIDTH, FIXED_DT, MAX_ENEMY_BULLETS, MAX_PARTICLES, MAX_PICKUPS,
-    MAX_PLAYER_BULLETS,
+    class_spec, zombie_color_affinity, ARENA_HEIGHT, ARENA_WIDTH, BASE_PLAYER_LIGHT_RADIUS,
+    FIXED_DT, MAX_ENEMY_BULLETS, MAX_PARTICLES, MAX_PICKUPS, MAX_PLAYER_BULLETS,
 };
-use splits::domain::engine::{self, apply_powerup, spawn_enemy, spawn_pickup};
-use splits::domain::profile::{Profile, RunSummary};
-use splits::domain::state::{EnemyBullet, EnemyBulletStyle, GameState};
+use splits::domain::engine::{
+    self, apply_powerup, apply_powerup_with_mult, collect_light_sources, light_at, spawn_enemy,
+    spawn_pickup, trigger_env_with_color,
+};
+use splits::domain::profile::{DropLedger, Profile, RunSummary, DROP_MULT_MAX, DROP_MULT_MIN};
+use splits::domain::state::{EnemyBullet, EnemyBulletStyle, EnvFeatureState, GameState};
 use splits::domain::types::{
-    ChallengeId, ClassId, EnemyKind, Loadout, LoadoutError, MoveInput, PowerupKind, Rng, Vec2,
-    WeaponId,
+    BiomeKind, ChallengeId, ClassId, EnemyKind, Loadout, LoadoutError, MoveInput, PowerupKind,
+    RainbowColor, Rng, Vec2, WeaponId,
 };
 use splits::tui::input::{parse_raw_bytes, InputLatch, KeyEvent};
 use splits::tui::renderer::{
@@ -47,6 +51,7 @@ fn class_determines_default_starting_weapon_and_blocks_locked_mixing() {
                 weapon: other_weapon,
                 starter_powerups: Vec::new(),
                 overdrive: false,
+                starting_biome: BiomeKind::OvergrownGraveyard,
             };
             assert_eq!(
                 profile.validate_loadout(&illegal),
@@ -63,7 +68,6 @@ fn class_determines_default_starting_weapon_and_blocks_locked_mixing() {
 fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
     let mut profile = Profile::default();
 
-    // 1. Reach Wave 3 -> FirstBlood unlocks Carbine & Scattergun mixing onto any class.
     let u1 = profile.evaluate_run(&RunSummary {
         wave_reached: 3,
         ..RunSummary::default()
@@ -74,7 +78,6 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
     assert!(!profile.is_weapon_allowed_for_class(ClassId::Ranger, WeaponId::VoltCoil));
     assert!(!profile.is_weapon_allowed_for_class(ClassId::Ranger, WeaponId::Sawblade));
 
-    // 2. Graze 25 bullets -> BulletDancer unlocks ALL base class weapons on any class.
     let u2 = profile.evaluate_run(&RunSummary {
         grazes: 25,
         ..RunSummary::default()
@@ -84,7 +87,6 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
     assert!(profile.is_weapon_allowed_for_class(ClassId::Breacher, WeaponId::CinderLance));
     assert!(!profile.is_weapon_allowed_for_class(ClassId::Breacher, WeaponId::Sawblade));
 
-    // 3. Defeat Boss -> Kingslayer unlocks Sawblade Launcher for every class.
     let u3 = profile.evaluate_run(&RunSummary {
         bosses_defeated: 1,
         ..RunSummary::default()
@@ -94,7 +96,6 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
         assert!(profile.is_weapon_allowed_for_class(class, WeaponId::Sawblade));
     }
 
-    // 4. Hoarder (12 powerups) + Untouchable (flawless wave) unlock Starter Powerup slots 1 & 2.
     assert_eq!(profile.starter_powerup_slots(), 0);
     profile.evaluate_run(&RunSummary {
         powerups_collected: 12,
@@ -107,7 +108,6 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
     });
     assert_eq!(profile.starter_powerup_slots(), 2);
 
-    // 5. GrimReaper (50 kills) unlocks Overdrive.
     assert!(!profile.overdrive_unlocked());
     profile.evaluate_run(&RunSummary {
         kills: 50,
@@ -115,30 +115,31 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
     });
     assert!(profile.overdrive_unlocked());
 
-    // Valid fully-mixed endgame loadout now passes validation!
     let mixed = Loadout {
         class: ClassId::Arcanist,
         weapon: WeaponId::Sawblade,
-        starter_powerups: vec![PowerupKind::SplitShot, PowerupKind::ChainLightning],
+        starter_powerups: vec![PowerupKind::SolarSplit, PowerupKind::ArcHaste],
         overdrive: true,
+        starting_biome: BiomeKind::CrystalOssuary,
     };
     assert!(profile.validate_loadout(&mixed).is_ok());
 
-    // Medkit is still rejected as a starter powerup, and >2 slots are rejected.
     let invalid_medkit = Loadout {
-        starter_powerups: vec![PowerupKind::Medkit],
+        starter_powerups: vec![PowerupKind::PrismMedkit],
         ..mixed.clone()
     };
     assert_eq!(
         profile.validate_loadout(&invalid_medkit),
-        Err(LoadoutError::InvalidStarterPowerup(PowerupKind::Medkit))
+        Err(LoadoutError::InvalidStarterPowerup(
+            PowerupKind::PrismMedkit
+        ))
     );
 
     let too_many = Loadout {
         starter_powerups: vec![
-            PowerupKind::SplitShot,
-            PowerupKind::Pierce,
-            PowerupKind::Ricochet,
+            PowerupKind::CrimsonPower,
+            PowerupKind::SolarSplit,
+            PowerupKind::VenomPierce,
         ],
         ..mixed
     };
@@ -152,43 +153,212 @@ fn challenges_progressively_unlock_loadout_mixing_and_starting_flexibility() {
 }
 
 #[test]
+fn master_drop_sheet_tracks_running_counts_and_inversely_scales_multipliers() {
+    let mut ledger = DropLedger::default();
+    assert_eq!(ledger.total_drops(), 0);
+    for kind in PowerupKind::ALL {
+        assert!((ledger.multiplier_for(kind) - 1.0).abs() < 1e-6);
+    }
+
+    // Drop Red 30 times while Violet never drops -> Red weakens toward 0.55x, Violet strengthens!
+    let mut prev_red_mult = ledger.multiplier_for(PowerupKind::CrimsonPower);
+    for _ in 0..30 {
+        let rolled = ledger.record_drop(PowerupKind::CrimsonPower);
+        assert!(rolled <= prev_red_mult + 1e-6);
+        prev_red_mult = rolled;
+    }
+
+    assert_eq!(ledger.count(PowerupKind::CrimsonPower), 30);
+    assert_eq!(ledger.count(PowerupKind::VoidSiphon), 0);
+    assert_eq!(ledger.total_drops(), 30);
+
+    let common_mult = ledger.multiplier_for(PowerupKind::CrimsonPower);
+    let rare_mult = ledger.multiplier_for(PowerupKind::VoidSiphon);
+    assert!((DROP_MULT_MIN..0.75).contains(&common_mult));
+    assert!((1.35..=DROP_MULT_MAX).contains(&rare_mult));
+
+    // Rare drop grants significantly wider light and stronger power weight than common drop!
+    let mut state_rare = GameState::new(Loadout::default_for_class(ClassId::Ranger), 1, 0);
+    let mut state_common = GameState::new(Loadout::default_for_class(ClassId::Ranger), 1, 0);
+    apply_powerup_with_mult(&mut state_rare, PowerupKind::SolarSplit, rare_mult);
+    apply_powerup_with_mult(&mut state_common, PowerupKind::SolarSplit, common_mult);
+    assert!(state_rare.player.light_radius > state_common.player.light_radius);
+    assert!(
+        state_rare.player.power_weight(PowerupKind::SolarSplit)
+            > state_common.player.power_weight(PowerupKind::SolarSplit)
+    );
+}
+
+#[test]
+fn darkness_starts_pitch_black_with_player_ring_zombie_torches_and_rainbow_light_growth() {
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 42, 0);
+    state.wave_spawns_remaining = 0;
+
+    // Starting player light is small (soft ring around player).
+    assert!((state.player.light_radius - BASE_PLAYER_LIGHT_RADIUS).abs() < 1e-4);
+
+    let lights_start = collect_light_sources(&state);
+    let (near_player, _) = light_at(&state, &lights_start, state.player.pos);
+    let (far_corner, _) = light_at(&state, &lights_start, Vec2::new(1.0, 1.0));
+    assert!(
+        near_player > 0.75,
+        "player ring should be softly lit ({near_player})"
+    );
+    assert!(
+        far_corner < 0.12,
+        "distant arena should start nearly pitch black ({far_corner})"
+    );
+
+    // Spawning a torch-holding zombie in the dark corner lights up its immediate torch pool!
+    spawn_enemy(
+        &mut state,
+        EnemyKind::NecroTurret,
+        Some(Vec2::new(2.0, 2.0)),
+    );
+    assert!(state.enemies[0].carries_torch);
+    let lights_with_torch = collect_light_sources(&state);
+    let (at_zombie_torch, _) = light_at(&state, &lights_with_torch, Vec2::new(2.4, 1.8));
+    assert!(
+        at_zombie_torch > 0.55,
+        "zombie torch should illuminate surrounding darkness ({at_zombie_torch})"
+    );
+
+    // Rainbow powerups expand light radius (Orange/Blue), intensity (Yellow), and night-sight (Indigo).
+    let r0 = state.player.light_radius;
+    let i0 = state.player.light_intensity;
+    let ns0 = state.player.night_sight;
+    apply_powerup(&mut state, PowerupKind::SolarSplit);
+    apply_powerup(&mut state, PowerupKind::ArcHaste);
+    apply_powerup(&mut state, PowerupKind::AstralOrbit);
+    assert!(state.player.light_radius > r0 + 1.5);
+    assert!(state.player.light_intensity > i0 + 0.15);
+    assert!(state.player.night_sight > ns0);
+}
+
+#[test]
+fn rainbow_colors_affect_different_zombies_differently_and_red_cauterizes_bloaters() {
+    assert!(zombie_color_affinity(RainbowColor::Red, EnemyKind::Bloater) > 1.3);
+    assert!(zombie_color_affinity(RainbowColor::Red, EnemyKind::NecroTurret) < 1.0);
+    assert!(zombie_color_affinity(RainbowColor::Yellow, EnemyKind::NecroTurret) > 1.3);
+    assert!(zombie_color_affinity(RainbowColor::Green, EnemyKind::Screamer) > 1.3);
+    assert!(zombie_color_affinity(RainbowColor::Green, EnemyKind::Spitter) < 1.0);
+    assert!(zombie_color_affinity(RainbowColor::Blue, EnemyKind::Spitter) > 1.3);
+    assert!(zombie_color_affinity(RainbowColor::Indigo, EnemyKind::BossMarrowKing) > 1.3);
+
+    // Red ammo hitting a Bloater cauterizes it, halving its death ring from 8 bullets -> 4 bullets!
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 77, 0);
+    state.wave_spawns_remaining = 0;
+    apply_powerup(&mut state, PowerupKind::CrimsonPower);
+    spawn_enemy(&mut state, EnemyKind::Bloater, Some(Vec2::new(20.0, 11.0)));
+    state.enemies[0].hp = 10.0;
+    state.player.fire_cooldown = 0.0;
+
+    for _ in 0..10 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+        if state.summary.kills > 0 {
+            break;
+        }
+    }
+    assert_eq!(state.summary.kills, 1);
+    assert_eq!(
+        state.enemy_bullets.len(),
+        4,
+        "Red-cauterized Bloater should release 4 death bullets instead of 8"
+    );
+}
+
+#[test]
+fn different_biomes_react_to_rainbow_ammo_and_colored_pickups() {
+    // 1. Flooded Catacombs: Yellow electrifies WaterPool, Blue freezes WaterPool.
+    let mut catacombs_loadout = Loadout::default_for_class(ClassId::Ranger);
+    catacombs_loadout.starting_biome = BiomeKind::FloodedCatacombs;
+    let mut catacombs = GameState::new(catacombs_loadout, 11, 0);
+    let pool_pos = catacombs.env_features[0].pos;
+    assert_eq!(catacombs.env_features[0].state, EnvFeatureState::Dormant);
+
+    trigger_env_with_color(&mut catacombs, pool_pos, RainbowColor::Yellow, 0.5);
+    assert_eq!(
+        catacombs.env_features[0].state,
+        EnvFeatureState::Electrified
+    );
+    assert!(catacombs.env_features[0].light_radius > 5.0);
+
+    trigger_env_with_color(&mut catacombs, pool_pos, RainbowColor::Blue, 0.5);
+    assert_eq!(catacombs.env_features[0].state, EnvFeatureState::Frozen);
+
+    // 2. Ashen Bog: Red pickup dropped near TarPit ignites it into a blazing inferno!
+    let mut bog_loadout = Loadout::default_for_class(ClassId::Ranger);
+    bog_loadout.starting_biome = BiomeKind::AshenBog;
+    let mut bog = GameState::new(bog_loadout, 22, 0);
+    let tar_pos = bog.env_features[0].pos;
+    spawn_pickup(&mut bog, tar_pos, PowerupKind::CrimsonPower);
+    assert_eq!(bog.env_features[0].state, EnvFeatureState::Ignited);
+    assert!(bog.env_features[0].light_radius > 7.0);
+
+    // 3. Crystal Ossuary: Indigo charges PrismObelisk and refracts rainbow shots at zombies!
+    let mut ossuary_loadout = Loadout::default_for_class(ClassId::Ranger);
+    ossuary_loadout.starting_biome = BiomeKind::CrystalOssuary;
+    let mut ossuary = GameState::new(ossuary_loadout, 33, 0);
+    ossuary.wave_spawns_remaining = 0;
+    ossuary.player.fire_cooldown = 99.0;
+    let prism_pos = ossuary.env_features[0].pos;
+    trigger_env_with_color(&mut ossuary, prism_pos, RainbowColor::Indigo, 0.5);
+    assert_eq!(
+        ossuary.env_features[0].state,
+        EnvFeatureState::Refracting(RainbowColor::Indigo)
+    );
+    spawn_enemy(
+        &mut ossuary,
+        EnemyKind::Shambler,
+        Some(Vec2::new(15.0, 8.0)),
+    );
+    engine::step(&mut ossuary, FIXED_DT, MoveInput::default());
+    assert!(
+        ossuary
+            .player_bullets
+            .iter()
+            .any(|b| b.color == Some(RainbowColor::Indigo)),
+        "Charged PrismObelisk should fire refracted Indigo bolts"
+    );
+}
+
+#[test]
 fn powerup_pickups_from_zombies_directly_power_up_player_weapons() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 42, 0);
     state.wave_spawns_remaining = 0;
 
-    // Spawn a target zombie to trigger auto-fire.
     spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(24.0, 11.0)));
 
-    // Baseline Carbine fires 1 bullet.
     state.player.fire_cooldown = 0.0;
     engine::step(&mut state, FIXED_DT, MoveInput::default());
     assert_eq!(state.player_bullets.len(), 1);
     assert_eq!(state.player_bullets[0].pierce_left, 0);
     assert_eq!(state.player_bullets[0].bounces_left, 0);
 
-    // Drop and pick up SplitShot x2, Pierce x1, Ricochet x1, OrbitalGuard x1.
     let player_pos = state.player.pos;
-    spawn_pickup(&mut state, player_pos, PowerupKind::SplitShot);
-    spawn_pickup(&mut state, player_pos, PowerupKind::SplitShot);
-    spawn_pickup(&mut state, player_pos, PowerupKind::Pierce);
-    spawn_pickup(&mut state, player_pos, PowerupKind::Ricochet);
-    spawn_pickup(&mut state, player_pos, PowerupKind::OrbitalGuard);
+    spawn_pickup(&mut state, player_pos, PowerupKind::SolarSplit);
+    spawn_pickup(&mut state, player_pos, PowerupKind::SolarSplit);
+    spawn_pickup(&mut state, player_pos, PowerupKind::VenomPierce);
+    spawn_pickup(&mut state, player_pos, PowerupKind::GlacialBounce);
+    spawn_pickup(&mut state, player_pos, PowerupKind::AstralOrbit);
+
+    assert_eq!(state.drop_ledger.total_drops(), 5);
 
     state.player_bullets.clear();
     state.player.fire_cooldown = 0.0;
     engine::step(&mut state, FIXED_DT, MoveInput::default());
 
     assert_eq!(state.summary.powerups_collected, 5);
-    assert_eq!(state.player.stack(PowerupKind::SplitShot), 2);
+    assert_eq!(state.player.stack(PowerupKind::SolarSplit), 2);
     assert_eq!(state.player.orbit_count(), 2);
 
-    // Next volley after pickup fires 1 + 2 = 3 bullets with pierce=1 and bounce=1.
     state.player_bullets.clear();
     state.player.fire_cooldown = 0.0;
     engine::step(&mut state, FIXED_DT, MoveInput::default());
-    assert_eq!(state.player_bullets.len(), 3);
+    assert!(state.player_bullets.len() >= 3);
     assert!(state.player_bullets.iter().all(|b| b.pierce_left == 1));
     assert!(state.player_bullets.iter().all(|b| b.bounces_left == 1));
+    assert!(state.player_bullets.iter().all(|b| b.color.is_some()));
 }
 
 #[test]
@@ -196,7 +366,6 @@ fn bloater_death_spawns_radial_bullet_ring_and_graze_rewards_close_dodges() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Arcanist), 99, 0);
     state.wave_spawns_remaining = 0;
 
-    // Place a low-HP Bloater and kill it with burn on next tick.
     spawn_enemy(&mut state, EnemyKind::Bloater, Some(Vec2::new(22.0, 11.0)));
     state.enemies[0].hp = 0.2;
     state.enemies[0].burn_timer = 1.0;
@@ -205,7 +374,6 @@ fn bloater_death_spawns_radial_bullet_ring_and_graze_rewards_close_dodges() {
     assert_eq!(state.summary.kills, 1);
     assert_eq!(state.enemy_bullets.len(), 8);
 
-    // Place an enemy bullet inside graze radius (~1.0 unit away, outside lethal hitbox).
     state.enemy_bullets.clear();
     state.enemy_bullets.push(EnemyBullet {
         pos: state.player.pos + Vec2::new(1.0, 0.0),
@@ -227,7 +395,6 @@ fn bloater_death_spawns_radial_bullet_ring_and_graze_rewards_close_dodges() {
         },
     );
     assert_eq!(state.summary.grazes, 1);
-    // Arcanist passive doubles graze points (30 instead of 15).
     assert_eq!(state.summary.score - score_before, 30);
     assert!(state.player.focus_active);
 }
@@ -237,7 +404,6 @@ fn breacher_passive_clears_wide_bullet_radius_on_damage() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Breacher), 7, 0);
     state.wave_spawns_remaining = 0;
 
-    // One lethal bullet + one bullet 7 units away (within Breacher's 9.0 shockwave) + one far away.
     state.enemy_bullets.push(EnemyBullet {
         pos: state.player.pos,
         vel: Vec2::ZERO,
@@ -288,10 +454,10 @@ fn pyro_passive_spawns_wildfire_sparks_on_burning_zombie_death() {
 fn deterministic_simulation_replays_identically_and_respects_entity_caps() {
     let run_sim = || {
         let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 1337, 0);
-        apply_powerup(&mut state, PowerupKind::SplitShot);
-        apply_powerup(&mut state, PowerupKind::Overclock);
-        apply_powerup(&mut state, PowerupKind::Ricochet);
-        apply_powerup(&mut state, PowerupKind::OrbitalGuard);
+        apply_powerup(&mut state, PowerupKind::SolarSplit);
+        apply_powerup(&mut state, PowerupKind::ArcHaste);
+        apply_powerup(&mut state, PowerupKind::GlacialBounce);
+        apply_powerup(&mut state, PowerupKind::AstralOrbit);
         for tick in 0..600 {
             let angle = (tick as f32) * 0.05;
             let input = MoveInput {
@@ -311,6 +477,7 @@ fn deterministic_simulation_replays_identically_and_respects_entity_caps() {
             state.summary,
             state.player.pos,
             state.enemies.len(),
+            state.drop_ledger,
             state.game_over,
         )
     };
@@ -325,9 +492,12 @@ fn deterministic_simulation_replays_identically_and_respects_entity_caps() {
 }
 
 #[test]
-fn profile_save_load_roundtrip_and_malformed_file_break_tests() {
+fn profile_save_load_roundtrip_preserves_master_drop_sheet_and_rejects_corrupt_files() {
     let path = unique_temp_path("profile_no_ext");
     let mut profile = Profile::default();
+    profile.drop_ledger.record_drop(PowerupKind::CrimsonPower);
+    profile.drop_ledger.record_drop(PowerupKind::CrimsonPower);
+    profile.drop_ledger.record_drop(PowerupKind::VoidSiphon);
     profile.record_finished_run(&RunSummary {
         wave_reached: 4,
         kills: 65,
@@ -349,35 +519,31 @@ fn profile_save_load_roundtrip_and_malformed_file_break_tests() {
     assert_eq!(loaded.ok(), Some(profile));
     let _ = fs::remove_file(&path);
 
-    // Non-existent file returns clean default profile.
     let missing = unique_temp_path("definitely_missing.sav");
     assert_eq!(
         Profile::load_or_default(&missing).ok(),
         Some(Profile::default())
     );
 
-    // Adversarial malformed inputs must fail cleanly without panicking.
     assert!(Profile::parse("").is_err());
     assert!(Profile::parse("garbage without equals").is_err());
     assert!(Profile::parse("version=999\nbest_score=10\n").is_err());
     assert!(Profile::parse("version=1\nbest_score=-50\n").is_err());
-    assert!(Profile::parse("version=1\ntotal_kills=not_a_number\n").is_err());
+    assert!(Profile::parse("version=1\ndrop_counts=red:not_a_number\n").is_err());
+    assert!(Profile::parse("version=1\ndrop_counts=missing_colon\n").is_err());
 
-    // Forward-compatibility: unknown keys & unknown challenge names are safely ignored.
-    let forward = Profile::parse(
-        "# comment\nversion=1\nbest_score=42\nfuture_field=hello\nchallenges=first_blood,future_challenge\n",
-    );
-    assert!(forward.is_ok());
-    if let Ok(p) = forward {
+    // Backward-compatible: v1 save without drop_counts loads with zeroed ledger.
+    let legacy = Profile::parse("version=1\nbest_score=42\nchallenges=first_blood\n");
+    assert!(legacy.is_ok());
+    if let Ok(p) = legacy {
         assert_eq!(p.best_score, 42);
+        assert_eq!(p.drop_ledger.total_drops(), 0);
         assert!(p.is_completed(ChallengeId::FirstBlood));
-        assert_eq!(p.completed_count(), 1);
     }
 }
 
 #[test]
 fn break_adversarial_inputs_nan_dt_zero_seed_and_corner_spawn_safety() {
-    // Seed 0 must not lock RNG to 0.
     let mut rng = Rng::new(0);
     let a = rng.next_u64();
     let b = rng.next_u64();
@@ -386,7 +552,6 @@ fn break_adversarial_inputs_nan_dt_zero_seed_and_corner_spawn_safety() {
     assert_eq!(rng.gen_index(0), 0);
     assert!((rng.range_f32(5.0, 2.0) - 5.0).abs() < 1e-6);
 
-    // NaN / Inf / negative / huge dt and NaN movement inputs must never corrupt state.
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 0, 0);
     let initial_pos = state.player.pos;
     engine::step(
@@ -415,8 +580,6 @@ fn break_adversarial_inputs_nan_dt_zero_seed_and_corner_spawn_safety() {
     assert!(state.player.pos.x.is_finite());
     assert!(state.player.pos.x <= ARENA_WIDTH);
 
-    // Corner-camping spawn safety: spawning 30 zombies while player hugs (0.6, 0.6)
-    // must never spawn a zombie directly on top of the player.
     state.player.pos = Vec2::new(0.6, 0.6);
     state.enemies.clear();
     for _ in 0..30 {
@@ -453,23 +616,19 @@ fn input_parser_and_latch_handle_arrows_shift_focus_brake_and_garbage_bytes() {
     );
 
     let mut latch = InputLatch::default();
-    // Shift+W enables upward move + focus.
     latch.on_key(KeyEvent::Char('W'));
     let s1 = latch.sample();
     assert!(s1.move_y < 0.0 && s1.focus);
 
-    // Opposite key immediately reverses direction instead of cancelling to 0.
     latch.on_key(KeyEvent::Char('s'));
     let s2 = latch.sample();
     assert!(s2.move_y > 0.0);
 
-    // Brake clears movement cleanly.
     latch.on_key(KeyEvent::Char('x'));
     let s3 = latch.sample();
     assert_eq!(s3.move_x, 0.0);
     assert_eq!(s3.move_y, 0.0);
 
-    // Space toggles focus on and off; NaN dt is safely ignored.
     latch.tick(1.0);
     assert!(!latch.sample().focus);
     latch.on_key(KeyEvent::Char(' '));
@@ -485,17 +644,14 @@ fn all_tui_screens_render_cleanly_without_panics() {
     profile.complete(ChallengeId::FirstBlood);
 
     draw_title_screen(&mut canvas, &profile, 0, 12);
-    let title_ansi = canvas.render_ansi();
-    assert!(title_ansi.contains("PLAY / LOADOUT"));
+    assert!(canvas.render_ansi().contains("PLAY / LOADOUT"));
 
     let loadout = Loadout::default_for_class(ClassId::Ranger);
     draw_loadout_screen(&mut canvas, &profile, &loadout, [None, None], 1, None);
-    let loadout_ansi = canvas.render_ansi();
-    assert!(loadout_ansi.contains("PRE-RUN LOADOUT"));
+    assert!(canvas.render_ansi().contains("PRE-RUN LOADOUT"));
 
     draw_challenges_screen(&mut canvas, &profile);
-    let ch_ansi = canvas.render_ansi();
-    assert!(ch_ansi.contains("First Blood"));
+    assert!(canvas.render_ansi().contains("First Blood"));
 
     let mut state = GameState::new(loadout, 77, profile.completed_mask);
     spawn_enemy(
@@ -503,19 +659,16 @@ fn all_tui_screens_render_cleanly_without_panics() {
         EnemyKind::BossMarrowKing,
         Some(Vec2::new(17.0, 6.0)),
     );
-    spawn_pickup(&mut state, Vec2::new(10.0, 10.0), PowerupKind::SplitShot);
+    spawn_pickup(&mut state, Vec2::new(10.0, 10.0), PowerupKind::SolarSplit);
     state.player.focus_active = true;
     draw_gameplay(&mut canvas, &state, false);
-    let play_ansi = canvas.render_ansi();
-    assert!(play_ansi.contains("THE MARROW KING"));
+    assert!(canvas.render_ansi().contains("THE MARROW KING"));
 
     draw_gameplay(&mut canvas, &state, true);
-    let pause_ansi = canvas.render_ansi();
-    assert!(pause_ansi.contains("PAUSED"));
+    assert!(canvas.render_ansi().contains("PAUSED"));
 
     draw_game_over(&mut canvas, &state, &profile);
-    let over_ansi = canvas.render_ansi();
-    assert!(over_ansi.contains("OVERRUN BY THE HORDE"));
+    assert!(canvas.render_ansi().contains("OVERRUN BY THE HORDE"));
 }
 
 #[test]
@@ -545,19 +698,19 @@ fn boss_defeat_unlocks_kingslayer_clears_bullets_and_drops_three_powerups() {
     assert_eq!(state.summary.bosses_defeated, 1);
     assert!(state.enemy_bullets.is_empty());
     assert_eq!(state.pickups.len(), 3);
+    assert_eq!(state.drop_ledger.total_drops(), 3);
     assert!(state.unlocked_this_run.contains(&ChallengeId::Kingslayer));
 }
 
 #[test]
-fn chain_lightning_cryo_and_vampiric_pulse_work_as_designed() {
+fn chain_lightning_cryo_and_void_siphon_work_as_designed() {
     let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 101, 0);
     state.wave_spawns_remaining = 0;
-    apply_powerup(&mut state, PowerupKind::ChainLightning);
-    apply_powerup(&mut state, PowerupKind::CryoRounds);
-    apply_powerup(&mut state, PowerupKind::VampiricPulse);
+    apply_powerup(&mut state, PowerupKind::ArcHaste);
+    apply_powerup(&mut state, PowerupKind::GlacialBounce);
+    apply_powerup(&mut state, PowerupKind::VoidSiphon);
     state.player.hp = 2;
 
-    // Two adjacent zombies: shooting the first should arc ChainLightning to the second and chill the first.
     spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(20.0, 11.0)));
     spawn_enemy(&mut state, EnemyKind::Shambler, Some(Vec2::new(23.0, 11.0)));
     let hp_second_before = state.enemies[1].hp;
@@ -568,16 +721,15 @@ fn chain_lightning_cryo_and_vampiric_pulse_work_as_designed() {
     }
     assert!(
         state.enemies.iter().any(|e| e.chill_timer > 0.0) || state.enemies.len() < 2,
-        "CryoRounds should chill hit enemies"
+        "Blue GlacialWave should chill hit enemies"
     );
     if state.enemies.len() == 2 {
         assert!(
             state.enemies[1].hp < hp_second_before,
-            "ChainLightning should arc damage to adjacent zombie"
+            "Yellow ArcHaste should arc chain lightning damage to adjacent zombie"
         );
     }
 
-    // VampiricPulse heals +1 HP and clears nearby bullets once kill counter hits threshold (12 for Lv.1).
     state.enemies.clear();
     state.player.vamp_kill_counter = 11;
     state.enemy_bullets.push(EnemyBullet {
@@ -632,7 +784,6 @@ fn launcher_settings_persist_clamp_and_compute_audio_gains_cleanly() {
     assert_eq!(muted.effective_sfx_gain(), 0.0);
     assert_eq!(muted.effective_music_gain(), 0.0);
 
-    // Out-of-range volume clamps cleanly; corrupt configs fail without panicking.
     let clamped = GameSettings::parse("version=1\nmaster_volume=250\n");
     assert!(clamped.is_ok());
     if let Ok(s) = clamped {

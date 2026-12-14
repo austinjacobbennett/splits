@@ -847,6 +847,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
                 ParticleKind::FlameEmber => ('^', palette::ENEMY_BURNING),
                 ParticleKind::HealNova => ('+', palette::EMERALD),
                 ParticleKind::Shockwave => ('◎', palette::GOLD),
+                ParticleKind::SporeGlow => ('·', Color::rgb(p.rgb[0], p.rgb[1], p.rgb[2])),
             };
             canvas.set_fg(sx, sy, ch, col, true);
         }
@@ -1384,17 +1385,19 @@ fn enemy_glyphs(kind: EnemyKind) -> (char, char) {
 }
 
 fn powerup_visual(kind: PowerupKind) -> (char, Color) {
-    match kind {
-        PowerupKind::SplitShot => ('⑂', palette::PLAYER_MAIN),
-        PowerupKind::Pierce => ('»', palette::BULLET_CARBINE),
-        PowerupKind::ChainLightning => ('⚡', palette::BULLET_VOLT),
-        PowerupKind::Ricochet => ('↺', palette::BULLET_SAWBLADE),
-        PowerupKind::CryoRounds => ('❄', palette::ENEMY_CHILLED),
-        PowerupKind::Overclock => ('»', palette::BULLET_SCATTER),
-        PowerupKind::OrbitalGuard => ('◉', palette::ORBIT_GUARD),
-        PowerupKind::VampiricPulse => ('♥', palette::HP_RED),
-        PowerupKind::Medkit => ('+', palette::EMERALD),
-    }
+    let rgb = kind.rgb();
+    let col = Color::rgb(rgb[0], rgb[1], rgb[2]);
+    let ch = match kind {
+        PowerupKind::CrimsonPower => '♦',
+        PowerupKind::SolarSplit => '⑂',
+        PowerupKind::ArcHaste => '⚡',
+        PowerupKind::VenomPierce => '»',
+        PowerupKind::GlacialBounce => '❄',
+        PowerupKind::AstralOrbit => '◉',
+        PowerupKind::VoidSiphon => '♥',
+        PowerupKind::PrismMedkit => '+',
+    };
+    (ch, col)
 }
 
 fn draw_wrapped(
