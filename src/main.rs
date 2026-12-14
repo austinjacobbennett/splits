@@ -7,16 +7,33 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::env;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 
+#[cfg(not(target_arch = "wasm32"))]
 use splits::domain::profile::Profile;
+#[cfg(not(target_arch = "wasm32"))]
 use splits::domain::settings::GameSettings;
 use splits::gui::game_app::run_game_window;
-use splits::gui::launcher::{run_launcher_window, LauncherConfig};
+#[cfg(not(target_arch = "wasm32"))]
+use splits::gui::launcher::run_launcher_window;
+use splits::gui::launcher::LauncherConfig;
+#[cfg(not(target_arch = "wasm32"))]
 use splits::tui::app::{App, AppConfig};
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    run_game_window(LauncherConfig {
+        save_path: PathBuf::from("splits_profile.sav"),
+        settings_path: PathBuf::from("splits_settings.cfg"),
+        seed_override: None,
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
     match parse_args(env::args().skip(1)) {
         Ok(CliAction::Help) => {
@@ -50,6 +67,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum CliAction {
     Help,
     Version,
@@ -58,6 +76,7 @@ enum CliAction {
     Tui(AppConfig),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_args<I>(mut args: I) -> Result<CliAction, String>
 where
     I: Iterator<Item = String>,
@@ -121,6 +140,7 @@ where
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn print_help() {
     println!(
         "SPLITS {} — 8-bit roguelike bullet-hell zombie shooter\n\n\
@@ -139,7 +159,7 @@ fn print_help() {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

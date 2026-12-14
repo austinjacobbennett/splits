@@ -1,6 +1,7 @@
 //! Mid-run Save & Resume slot persistence (3 player-accessible save slots with full deterministic state).
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -525,40 +526,97 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     Ok(state)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn wasm_slot_store() -> &'static std::sync::Mutex<[Option<String>; SAVE_SLOT_COUNT]> {
+    static STORE: std::sync::OnceLock<std::sync::Mutex<[Option<String>; SAVE_SLOT_COUNT]>> =
+        std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new([None, None, None]))
+}
+
 /// Atomically writes `state` to slot `1..=3`.
 pub fn save_run_slot(
     profile_save_path: &Path,
     slot: usize,
     state: &GameState,
 ) -> Result<(), RunSaveError> {
-    let path = slot_path(profile_save_path, slot)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = profile_save_path;
+        if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
+            return Err(RunSaveError::InvalidSlot(slot));
         }
+        let mut guard = wasm_slot_store()
+            .lock()
+            .map_err(|_| RunSaveError::Malformed("web save lock poisoned".to_string()))?;
+        guard[slot - 1] = Some(serialize_run(state));
+        Ok(())
     }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp_path = PathBuf::from(tmp_os);
-    fs::write(&tmp_path, serialize_run(state))?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = slot_path(profile_save_path, slot)?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let mut tmp_os = path.as_os_str().to_os_string();
+        tmp_os.push(".tmp");
+        let tmp_path = PathBuf::from(tmp_os);
+        fs::write(&tmp_path, serialize_run(state))?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
 }
 
 /// Loads a saved `GameState` from slot `1..=3`.
 pub fn load_run_slot(profile_save_path: &Path, slot: usize) -> Result<GameState, RunSaveError> {
-    let path = slot_path(profile_save_path, slot)?;
-    let content = fs::read_to_string(path)?;
-    parse_run(&content)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = profile_save_path;
+        if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
+            return Err(RunSaveError::InvalidSlot(slot));
+        }
+        let guard = wasm_slot_store()
+            .lock()
+            .map_err(|_| RunSaveError::Malformed("web save lock poisoned".to_string()))?;
+        let Some(ref content) = guard[slot - 1] else {
+            return Err(RunSaveError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "empty web save slot",
+            )));
+        };
+        parse_run(content)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = slot_path(profile_save_path, slot)?;
+        let content = fs::read_to_string(path)?;
+        parse_run(&content)
+    }
 }
 
 /// Deletes save slot `1..=3` if present.
 pub fn delete_run_slot(profile_save_path: &Path, slot: usize) -> Result<(), RunSaveError> {
-    let path = slot_path(profile_save_path, slot)?;
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(RunSaveError::Io(err)),
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = profile_save_path;
+        if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
+            return Err(RunSaveError::InvalidSlot(slot));
+        }
+        let mut guard = wasm_slot_store()
+            .lock()
+            .map_err(|_| RunSaveError::Malformed("web save lock poisoned".to_string()))?;
+        guard[slot - 1] = None;
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = slot_path(profile_save_path, slot)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(RunSaveError::Io(err)),
+        }
     }
 }
 

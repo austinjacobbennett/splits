@@ -7,9 +7,11 @@ license = "MIT"
 build = "build.rs"
 
 [dependencies]
-# Native 2D 8-bit graphics + procedural WAV audio (Windows, macOS, Linux).
+# Native 2D 8-bit graphics + procedural WAV audio (Windows, macOS, Linux, WebAssembly).
 macroquad = { version = "0.4", features = ["audio"] }
-# Cross-platform terminal fallback (--tui mode).
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Cross-platform terminal fallback (--tui mode, native platforms only).
 crossterm = "0.28"
 
 [target.'cfg(windows)'.build-dependencies]

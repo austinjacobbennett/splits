@@ -1,7 +1,9 @@
 //! Separate pre-launch Settings Launcher window (Resolution, Volume, Graphics) shown before the game loads.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::env;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
 
 use macroquad::prelude::*;
@@ -496,6 +498,7 @@ fn launcher_row_display(
 }
 
 /// Spawns the separate main Game window (`splits --game`) carrying forward CLI paths & seed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_game_process(cfg: &LauncherConfig) -> std::io::Result<()> {
     let exe = env::current_exe()?;
     let mut cmd = Command::new(exe);
@@ -511,7 +514,13 @@ pub fn spawn_game_process(cfg: &LauncherConfig) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_game_process(_cfg: &LauncherConfig) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Spawns the separate Pre-Launch Settings window (`splits`) from inside the game.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_launcher_process(cfg: &LauncherConfig) -> std::io::Result<()> {
     let exe = env::current_exe()?;
     let mut cmd = Command::new(exe);
@@ -523,5 +532,10 @@ pub fn spawn_launcher_process(cfg: &LauncherConfig) -> std::io::Result<()> {
         cmd.arg("--seed").arg(seed.to_string());
     }
     cmd.spawn()?;
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_launcher_process(_cfg: &LauncherConfig) -> std::io::Result<()> {
     Ok(())
 }

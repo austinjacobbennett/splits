@@ -2,6 +2,7 @@
 //! real-time 2D darkness lightmap, 8-bit radar mini-map, editable world seeds,
 //! 3-slot mid-run Save/Resume, time-scaled damage, and Master Drop Sheet.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use macroquad::prelude::*;
@@ -25,7 +26,9 @@ use crate::domain::types::{
     PowerupKind, PowerupRarity, RainbowColor, WeaponId,
 };
 use crate::gui::audio::SoundBank;
-use crate::gui::launcher::{spawn_launcher_process, LauncherConfig};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::gui::launcher::spawn_launcher_process;
+use crate::gui::launcher::LauncherConfig;
 use crate::gui::sprites::{build_window_icon, SpriteAtlas};
 
 const VIRTUAL_W: f32 = 1280.0;
@@ -175,7 +178,9 @@ struct GuiApp {
     accumulator: f32,
     focus_toggled: bool,
     anim_time: f32,
+    #[cfg(not(target_arch = "wasm32"))]
     should_quit: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     reopen_launcher: bool,
 }
 
@@ -209,7 +214,9 @@ impl GuiApp {
             accumulator: 0.0,
             focus_toggled: false,
             anim_time: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
             should_quit: false,
+            #[cfg(not(target_arch = "wasm32"))]
             reopen_launcher: false,
         }
     }
@@ -384,7 +391,9 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
                 update_pause_overlay(&mut app, &sounds, vm, clicked);
             }
             GuiScreen::PauseSettings => {
-                draw_gameplay_scene(&app, &sprites, &mut lightmap, false);
+                if app.game.is_some() {
+                    draw_gameplay_scene(&app, &sprites, &mut lightmap, false);
+                }
                 update_and_draw_pause_settings(&mut app, &mut sounds, vm, clicked);
             }
             GuiScreen::GameOver => {
@@ -396,12 +405,15 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
             draw_crt_scanlines();
         }
 
-        if app.reopen_launcher {
-            let _ = spawn_launcher_process(&app.cfg);
-            break;
-        }
-        if app.should_quit {
-            break;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if app.reopen_launcher {
+                let _ = spawn_launcher_process(&app.cfg);
+                break;
+            }
+            if app.should_quit {
+                break;
+            }
         }
 
         next_frame().await;
@@ -448,6 +460,25 @@ fn rgb_to_mq(rgb: [u8; 3], a: u8) -> Color {
 fn format_mm_ss(secs: f32) -> String {
     let total = secs.max(0.0) as u32;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Sanitizes Unicode punctuation to crisp ASCII before calling Macroquad's built-in bitmap font,
+/// preventing missing-glyph boxes (`[]`) across both WebAssembly and desktop builds.
+fn draw_text(text: impl AsRef<str>, x: f32, y: f32, font_size: f32, color: Color) {
+    let raw = text.as_ref();
+    if raw.is_ascii() {
+        macroquad::text::draw_text(raw, x, y, font_size, color);
+        return;
+    }
+    let clean = raw
+        .replace('•', "|")
+        .replace(['—', '–'], "-")
+        .replace('★', "*")
+        .replace('▶', ">")
+        .replace('◀', "<")
+        .replace('←', "<-")
+        .replace('→', "->");
+    macroquad::text::draw_text(&clean, x, y, font_size, color);
 }
 
 fn update_and_draw_title(
@@ -515,10 +546,22 @@ fn update_and_draw_title(
             "CHALLENGES & UNLOCKS".to_string(),
             "Track goals that unlock starting flexibility",
         ),
+        #[cfg(target_arch = "wasm32")]
+        (
+            "SETTINGS (AUDIO & GFX)".to_string(),
+            "Adjust Volume, Glow, Scanlines & Particles live",
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
         (
             "SETTINGS (LAUNCHER)".to_string(),
             "Re-open Resolution, Volume & Graphics window",
         ),
+        #[cfg(target_arch = "wasm32")]
+        (
+            "TOGGLE FULLSCREEN".to_string(),
+            "Expand SPLITS across your entire browser screen",
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
         ("QUIT".to_string(), "Exit SPLITS"),
     ];
 
@@ -535,6 +578,7 @@ fn update_and_draw_title(
     if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
         activate = Some(app.title_index);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if is_key_pressed(KeyCode::Q) {
         app.should_quit = true;
     }
@@ -656,8 +700,29 @@ fn update_and_draw_title(
                 app.screen = GuiScreen::DropSheet;
             }
             3 => app.screen = GuiScreen::Challenges,
-            4 => app.reopen_launcher = true,
-            _ => app.should_quit = true,
+            4 => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    app.return_screen = GuiScreen::Title;
+                    app.settings_cursor = 0;
+                    app.screen = GuiScreen::PauseSettings;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.reopen_launcher = true;
+                }
+            }
+            _ => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    app.settings.fullscreen = !app.settings.fullscreen;
+                    set_fullscreen(app.settings.fullscreen);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.should_quit = true;
+                }
+            }
         }
     }
 }
@@ -1734,72 +1799,6 @@ fn draw_gameplay_scene(
     let dmg_mult = time_damage_multiplier(state.elapsed);
     let incoming_hit = enemy_damage_for_time(state.elapsed);
 
-    // Top bar: Procedural Boss HP Bar (unique name + mixed templates + ledger/terrain aura) or Wave HUD.
-    if let Some(boss) = state.active_boss() {
-        let ratio = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
-        let (boss_title, boss_sub, boss_col) = if let Some(ref prof) = boss.boss_profile {
-            (
-                format!("{} {}", prof.name, prof.mix_badge()),
-                prof.subtitle.clone(),
-                rgb_to_mq(prof.aura_rgb, 255),
-            )
-        } else {
-            let col = match boss.kind {
-                EnemyKind::BossPyreJuggernaut => Color::from_rgba(255, 134, 42, 255),
-                EnemyKind::BossPlagueArchon => Color::from_rgba(224, 78, 255, 255),
-                _ => Color::from_rgba(255, 64, 96, 255),
-            };
-            (
-                enemy_spec(boss.kind).name.to_uppercase(),
-                b_spec.name.to_uppercase(),
-                col,
-            )
-        };
-        draw_text(&boss_title, ARENA_X, 22.0, 16.5, boss_col);
-        draw_text(
-            &boss_sub,
-            ARENA_X,
-            39.0,
-            12.5,
-            Color::from_rgba(186, 198, 228, 255),
-        );
-        draw_rectangle(
-            ARENA_X + 516.0,
-            13.0,
-            240.0,
-            22.0,
-            Color::from_rgba(38, 18, 28, 255),
-        );
-        draw_rectangle(ARENA_X + 516.0, 13.0, 240.0 * ratio, 22.0, boss_col);
-        draw_rectangle_lines(ARENA_X + 516.0, 13.0, 240.0, 22.0, 2.0, WHITE);
-        draw_text(
-            format!("{}  x{dmg_mult:.2}", format_mm_ss(state.elapsed)),
-            ARENA_X + 768.0,
-            31.0,
-            17.5,
-            Color::from_rgba(255, 212, 59, 255),
-        );
-    } else {
-        let hit_tag = if incoming_hit > 1 {
-            format!("  •  HIT -{incoming_hit}HP")
-        } else {
-            String::new()
-        };
-        draw_text(
-            format!(
-                "W{} {}  •  {}  •  DMG x{dmg_mult:.2}{hit_tag}  •  SEED {}",
-                state.wave,
-                b_spec.name.to_uppercase(),
-                format_mm_ss(state.elapsed),
-                state.seed
-            ),
-            ARENA_X,
-            34.0,
-            20.0,
-            Color::from_rgba(48, 238, 255, 255),
-        );
-    }
-
     let ax = ARENA_X + shake_x;
     let ay = ARENA_Y + shake_y;
     let px_per_x = ARENA_PX_W / VIEWPORT_WIDTH;
@@ -2577,7 +2576,14 @@ fn draw_gameplay_scene(
         draw_circle(sp.x, sp.y, 2.5, WHITE);
     }
 
-    // Mask out any slight overhang around arena border so huge-world clipping stays razor clean.
+    // Mask out any slight overhang around all 4 arena borders so huge-world clipping stays razor clean.
+    draw_rectangle(
+        0.0,
+        0.0,
+        VIRTUAL_W,
+        ARENA_Y,
+        Color::from_rgba(6, 7, 12, 255),
+    );
     draw_rectangle(
         0.0,
         ARENA_Y,
@@ -2599,6 +2605,72 @@ fn draw_gameplay_scene(
         VIRTUAL_H - (ARENA_Y + ARENA_PX_H),
         Color::from_rgba(6, 7, 12, 255),
     );
+
+    // Top bar: Procedural Boss HP Bar (unique name + mixed templates + ledger/terrain aura) or Wave HUD.
+    if let Some(boss) = state.active_boss() {
+        let ratio = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
+        let (boss_title, boss_sub, boss_col) = if let Some(ref prof) = boss.boss_profile {
+            (
+                format!("{} {}", prof.name, prof.mix_badge()),
+                prof.subtitle.clone(),
+                rgb_to_mq(prof.aura_rgb, 255),
+            )
+        } else {
+            let col = match boss.kind {
+                EnemyKind::BossPyreJuggernaut => Color::from_rgba(255, 134, 42, 255),
+                EnemyKind::BossPlagueArchon => Color::from_rgba(224, 78, 255, 255),
+                _ => Color::from_rgba(255, 64, 96, 255),
+            };
+            (
+                enemy_spec(boss.kind).name.to_uppercase(),
+                b_spec.name.to_uppercase(),
+                col,
+            )
+        };
+        draw_text(&boss_title, ARENA_X, 22.0, 16.5, boss_col);
+        draw_text(
+            &boss_sub,
+            ARENA_X,
+            39.0,
+            12.5,
+            Color::from_rgba(186, 198, 228, 255),
+        );
+        draw_rectangle(
+            ARENA_X + 516.0,
+            13.0,
+            240.0,
+            22.0,
+            Color::from_rgba(38, 18, 28, 255),
+        );
+        draw_rectangle(ARENA_X + 516.0, 13.0, 240.0 * ratio, 22.0, boss_col);
+        draw_rectangle_lines(ARENA_X + 516.0, 13.0, 240.0, 22.0, 2.0, WHITE);
+        draw_text(
+            format!("{}  x{dmg_mult:.2}", format_mm_ss(state.elapsed)),
+            ARENA_X + 768.0,
+            31.0,
+            17.5,
+            Color::from_rgba(255, 212, 59, 255),
+        );
+    } else {
+        let hit_tag = if incoming_hit > 1 {
+            format!("  |  HIT -{incoming_hit}HP")
+        } else {
+            String::new()
+        };
+        draw_text(
+            format!(
+                "W{} {}  |  {}  |  DMG x{dmg_mult:.2}{hit_tag}  |  SEED {}",
+                state.wave,
+                b_spec.name.to_uppercase(),
+                format_mm_ss(state.elapsed),
+                state.seed
+            ),
+            ARENA_X,
+            34.0,
+            20.0,
+            Color::from_rgba(48, 238, 255, 255),
+        );
+    }
 
     // Arena frame.
     let border_col = if app.settings.hit_flash && state.damage_flash_timer > 0.0 {
@@ -3281,6 +3353,7 @@ fn update_pause_overlay(app: &mut GuiApp, sounds: &SoundBank, vm: Vec2, clicked:
         match choice {
             0 => app.screen = GuiScreen::Playing,
             1 => {
+                app.return_screen = GuiScreen::Paused;
                 app.settings_cursor = 0;
                 app.screen = GuiScreen::PauseSettings;
             }
@@ -3294,13 +3367,20 @@ fn update_pause_overlay(app: &mut GuiApp, sounds: &SoundBank, vm: Vec2, clicked:
             }
             _ => {
                 app.finalize_run();
-                app.should_quit = true;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    app.screen = GuiScreen::Title;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.should_quit = true;
+                }
             }
         }
     }
 }
 
-/// Live In-Game Settings Overlay accessible directly from the Pause Screen!
+/// Live In-Game Settings Overlay accessible directly from the Title or Pause Screen!
 fn update_and_draw_pause_settings(
     app: &mut GuiApp,
     sounds: &mut SoundBank,
@@ -3350,7 +3430,7 @@ fn update_and_draw_pause_settings(
     if is_key_pressed(KeyCode::Escape) {
         let _ = app.settings.save(&app.cfg.settings_path);
         sounds.play_ui_blip(&app.settings);
-        app.screen = GuiScreen::Paused;
+        app.screen = app.return_screen;
         return;
     }
 
@@ -3412,11 +3492,21 @@ fn update_and_draw_pause_settings(
             "PARTICLE DENSITY",
             format!("<  {}  >", app.settings.particle_density.label()),
         ),
+        #[cfg(target_arch = "wasm32")]
+        (
+            "FULLSCREEN MODE",
+            if app.settings.fullscreen {
+                "<  FULLSCREEN  >".to_string()
+            } else {
+                "<  WINDOWED  >".to_string()
+            },
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
         (
             "DISPLAY / RESOLUTION",
             "REOPEN LAUNCHER WINDOW (EXITS RUN)".to_string(),
         ),
-        ("← BACK TO PAUSE", "[Esc / Enter]".to_string()),
+        ("← BACK", "[Esc / Enter]".to_string()),
     ];
 
     let mut changed = false;
@@ -3542,14 +3632,23 @@ fn update_and_draw_pause_settings(
             }
             9 => {
                 let _ = app.settings.save(&app.cfg.settings_path);
-                app.finalize_run();
-                app.reopen_launcher = true;
-                return;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    app.settings.fullscreen = !app.settings.fullscreen;
+                    set_fullscreen(app.settings.fullscreen);
+                    sounds.play_ui_blip(&app.settings);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.finalize_run();
+                    app.reopen_launcher = true;
+                    return;
+                }
             }
             _ => {
                 let _ = app.settings.save(&app.cfg.settings_path);
                 sounds.play_ui_blip(&app.settings);
-                app.screen = GuiScreen::Paused;
+                app.screen = app.return_screen;
                 return;
             }
         }
@@ -4028,7 +4127,20 @@ fn draw_text_wrapped(text: &str, x: f32, mut y: f32, max_w: f32, font_size: f32,
 }
 
 fn generate_seed() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0x517C_C1B7_2722_0A95, |d| d.as_nanos() as u64)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let secs = macroquad::miniquad::date::now();
+        let raw = (secs * 1_000_000.0) as u64;
+        if raw == 0 {
+            0x517C_C1B7_2722_0A95
+        } else {
+            raw.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0x517C_C1B7_2722_0A95, |d| d.as_nanos() as u64)
+    }
 }

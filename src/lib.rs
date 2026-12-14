@@ -4,4 +4,5 @@
 
 pub mod domain;
 pub mod gui;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tui;

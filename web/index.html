@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SPLITS — 8-Bit Roguelike Bullet-Hell Zombie Shooter</title>
+  <link rel="icon" href="favicon.ico" type="image/x-icon" />
+  <style>
+    :root {
+      --bg: #06070d;
+      --panel: #10131e;
+      --border: #3a4a78;
+      --cyan: #30eeff;
+      --gold: #ffd43b;
+      --text: #dce6ff;
+      --muted: #8b9bc4;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 20%, #12172a 0%, var(--bg) 72%);
+      color: var(--text);
+      font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .topbar {
+      width: min(96vw, 1280px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      margin-bottom: 8px;
+      background: rgba(16, 19, 30, 0.92);
+      border: 1.5px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--cyan);
+    }
+    .brand span.tag {
+      color: var(--gold);
+      font-weight: 600;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      background: #1b2440;
+      color: var(--text);
+      border: 1px solid #4c629c;
+      border-radius: 4px;
+      padding: 5px 11px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover {
+      background: #27355c;
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .stage {
+      position: relative;
+      width: min(96vw, calc((100vh - 96px) * 16 / 9), 1280px);
+      aspect-ratio: 16 / 9;
+      background: #06070c;
+      border: 2px solid var(--border);
+      border-radius: 6px;
+      box-shadow: 0 0 36px rgba(48, 238, 255, 0.14), 0 18px 42px rgba(0, 0, 0, 0.72);
+      overflow: hidden;
+    }
+    #glcanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      image-rendering: pixelated;
+      background: #06070c;
+    }
+    #loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: #06070c;
+      color: var(--cyan);
+      font-size: 18px;
+      letter-spacing: 0.08em;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #loading.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #loading small {
+      color: var(--muted);
+      font-size: 12px;
+      letter-spacing: 0.03em;
+    }
+    .footer {
+      width: min(96vw, 1280px);
+      margin-top: 8px;
+      padding: 6px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .footer b {
+      color: var(--gold);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      SPLITS <span class="tag">8-BIT ROGUELIKE BULLET-HELL • WEB EDITION</span>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btn-focus" type="button">Click Game to Enable Audio</button>
+      <button class="btn" id="btn-fullscreen" type="button">Fullscreen</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="loading">
+      <div>LOADING SPLITS (WEBASSEMBLY)...</div>
+      <small>Initializing 8-bit pixel renderer, darkness lightmap &amp; chiptune synth</small>
+    </div>
+    <canvas id="glcanvas" tabindex="1" width="1280" height="720"></canvas>
+  </main>
+
+  <footer class="footer">
+    <b>WASD / Arrows</b> Move &nbsp;•&nbsp;
+    <b>Shift / Space</b> Focus Slow-Mo &nbsp;•&nbsp;
+    <b>E / Right-Click</b> Blink Dash &nbsp;•&nbsp;
+    <b>1 / 2 / 3</b> Pick Card &nbsp;•&nbsp;
+    <b>M</b> Master Drop Sheet &nbsp;•&nbsp;
+    <b>F5</b> Quick-Save &nbsp;•&nbsp;
+    <b>P / Esc</b> Pause &amp; Settings
+  </footer>
+
+  <script src="mq_js_bundle.js"></script>
+  <script>
+    (function () {
+      const canvas = document.getElementById("glcanvas");
+      const loading = document.getElementById("loading");
+      const btnFull = document.getElementById("btn-fullscreen");
+      const btnFocus = document.getElementById("btn-focus");
+
+      // Prevent browser scrolling / context menu from interrupting bullet-hell dodging & Blink Dash!
+      window.addEventListener("keydown", function (e) {
+        if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+          e.preventDefault();
+        }
+      }, { passive: false });
+      canvas.addEventListener("contextmenu", function (e) {
+        e.preventDefault();
+      });
+
+      function focusCanvas() {
+        canvas.focus();
+        btnFocus.textContent = "Audio & Controls Active";
+      }
+      canvas.addEventListener("mousedown", focusCanvas);
+      btnFocus.addEventListener("click", focusCanvas);
+      btnFull.addEventListener("click", function () {
+        if (!document.fullscreenElement) {
+          canvas.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        canvas.focus();
+      });
+
+      // Boot SPLITS WebAssembly binary via macroquad's official loader.
+      load("splits.wasm");
+      // Fade out loading overlay once the canvas is initialized.
+      setTimeout(function () {
+        loading.classList.add("hidden");
+        canvas.focus();
+      }, 450);
+    })();
+  </script>
+</body>
+</html>
