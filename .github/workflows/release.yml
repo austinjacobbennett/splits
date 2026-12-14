@@ -72,21 +72,51 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+      - name: Package Windows .zip release bundle
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}" } else { "dev" }
+          $stage = "target/release/bundle"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/splits.exe "$stage/splits.exe"
+          Copy-Item assets/splits.ico "$stage/splits.ico"
+          $readme = @(
+            "SPLITS $tag — Windows Quick-Start & Unblock Guide"
+            "================================================="
+            ""
+            "1. BEFORE extracting this .zip, right-click the .zip file -> Properties"
+            "   -> check 'Unblock' -> click Apply -> OK."
+            "2. Extract to a dedicated folder such as C:\Games\SPLITS and double-click splits.exe."
+            "3. If Windows Defender flags unsigned builds, add C:\Games\SPLITS under:"
+            "   Windows Security -> Virus & threat protection -> Manage settings -> Exclusions."
+            "4. Note on Windows 11 Smart App Control (SAC):"
+            "   SAC blocks unsigned .exe files with no 'Run anyway' button until the binary is"
+            "   signed with a trusted certificate (or SAC is turned Off in Windows Security ->"
+            "   App & browser control -> Smart App Control settings)."
+          ) -join "`r`n"
+          Set-Content -Path "$stage/README-WINDOWS.txt" -Value $readme -Encoding UTF8
+          $zipPath = "target/release/splits-$tag-windows-x86_64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        id: pkg_zip
       - name: Upload splits.exe artifact
         uses: actions/upload-artifact@v4
         with:
           name: splits-windows-x86_64
-          path: target/release/splits.exe
+          path: |
+            target/release/splits.exe
+            ${{ steps.pkg_zip.outputs.zip_path }}
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $zip = "${{ steps.pkg_zip.outputs.zip_path }}"
           if (gh release view $tag 2>$null) {
-            gh release upload $tag target/release/splits.exe assets/splits.ico --clobber
+            gh release upload $tag $zip target/release/splits.exe assets/splits.ico --clobber
           } else {
-            gh release create $tag target/release/splits.exe assets/splits.ico `
-              --title "SPLITS $tag (Windows .exe + Pre-Launch Settings)" `
-              --notes "Download **splits.exe** and double-click to open the **SPLITS Pre-Launch Settings** window (Resolution, Volume, and Graphics settings) before launching the 8-bit graphical game with chiptune audio. Features a custom 8-bit pixel-art icon embedded directly into the executable."
+            gh release create $tag $zip target/release/splits.exe assets/splits.ico `
+              --title "SPLITS $tag (Windows .zip & .exe + Pre-Launch Settings)" `
+              --notes "Download **splits-$tag-windows-x86_64.zip** (recommended — right-click -> Properties -> Unblock before extracting) or **splits.exe** and double-click to open the **SPLITS Pre-Launch Settings** window (Resolution, Volume, and Graphics settings) before launching the 8-bit graphical game with chiptune audio."
           }
