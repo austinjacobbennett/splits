@@ -1574,3 +1574,260 @@ fn high_score_early_hit_multiplier_timer_and_reset_on_hit_behave_accurately() {
     assert_eq!(late_state.score_mult, 1.0);
     assert_eq!(late_state.mult_timer, 0.0);
 }
+
+#[test]
+fn rainbow_catalog_has_210_unique_powerups_30_per_color() {
+    use splits::domain::catalog::{
+        catalog_powerup, roll_catalog_powerup_for_color, CATALOG_COUNT, POWERUPS_PER_COLOR,
+    };
+    use splits::domain::types::{RainbowColor, Rng};
+    use std::collections::HashSet;
+
+    assert_eq!(CATALOG_COUNT, 210);
+    assert_eq!(POWERUPS_PER_COLOR, 30);
+
+    let mut names = HashSet::new();
+    let mut color_counts = [0usize; 7];
+    for id in 0..(CATALOG_COUNT as u16) {
+        let cp = catalog_powerup(id);
+        assert_eq!(cp.id, id);
+        assert!(!cp.name.is_empty());
+        assert!(!cp.power_line.is_empty());
+        assert!(!cp.light_line.is_empty());
+        assert!(
+            names.insert(cp.name.clone()),
+            "duplicate catalog powerup name: {}",
+            cp.name
+        );
+        color_counts[cp.color.index()] += 1;
+    }
+    assert_eq!(names.len(), 210);
+    for (idx, &cnt) in color_counts.iter().enumerate() {
+        assert_eq!(
+            cnt, 30,
+            "color index {idx} must have exactly 30 distinct powerups"
+        );
+    }
+
+    // Rolling for a specific color always returns a powerup of that exact color!
+    let mut rng = Rng::new(777);
+    for &color in &RainbowColor::ALL {
+        let mut seen = HashSet::new();
+        for _ in 0..80 {
+            let rolled = roll_catalog_powerup_for_color(&mut rng, color);
+            assert_eq!(rolled.color, color);
+            seen.insert(rolled.id);
+        }
+        assert!(
+            seen.len() >= 15,
+            "rolling {color:?} should sample richly across its 30 cards"
+        );
+    }
+}
+
+#[test]
+fn one_powerup_per_color_per_round_auto_shows_card_and_repeat_color_boosts_multiplier() {
+    use splits::domain::engine::collect_pickup_one_per_color;
+    use splits::domain::save_slot::{parse_run, serialize_run};
+    use splits::domain::types::RainbowColor;
+
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 707, 0);
+    state.one_per_color_mode = true;
+    state.wave_spawns_remaining = 0;
+
+    // 1. First Red drop claims Red slot, applies powerup, and auto-shows illustrated card!
+    collect_pickup_one_per_color(&mut state, PowerupKind::CrimsonPower, 1.2);
+    let claimed_red = state.claimed_color_powerups[RainbowColor::Red.index()];
+    assert!(
+        claimed_red.is_some(),
+        "first Red drop must claim the Red color slot"
+    );
+    let first_popup = match &state.active_card_popup {
+        Some(p) => p.clone(),
+        None => panic!("collecting a powerup must auto-show active_card_popup"),
+    };
+    assert!(!first_popup.is_mult_boost);
+    assert_eq!(first_popup.color, Some(RainbowColor::Red));
+    assert!(!first_popup.card.title.is_empty());
+
+    let stacks_after_first: u32 = state.player.powerups.iter().map(|&s| u32::from(s)).sum();
+    assert_eq!(stacks_after_first, 1);
+
+    // 2. Second Red drop (even a different Red archetype like BloodScythe) does NOT grant a 2nd powerup,
+    //    instead increases the live Score Multiplier & shows the Multiplier Resonance Card!
+    let mult_before = state.score_mult;
+    collect_pickup_one_per_color(&mut state, PowerupKind::BloodScythe, 1.15);
+    assert_eq!(
+        state.claimed_color_powerups[RainbowColor::Red.index()],
+        claimed_red,
+        "Red color slot must stay locked to the first claimed Red powerup"
+    );
+    let stacks_after_repeat: u32 = state.player.powerups.iter().map(|&s| u32::from(s)).sum();
+    assert_eq!(
+        stacks_after_repeat, stacks_after_first,
+        "repeat color pickup must NOT grant a second powerup"
+    );
+    assert!(
+        state.score_mult > mult_before + 0.3,
+        "repeat color pickup must increase live score multiplier (before={mult_before}, after={})",
+        state.score_mult
+    );
+    let boost_popup = match &state.active_card_popup {
+        Some(p) => p.clone(),
+        None => panic!("repeat color pickup must show multiplier resonance card"),
+    };
+    assert!(boost_popup.is_mult_boost);
+    assert!(boost_popup.mult_delta > 0.3);
+
+    // 3. Picking up a different color (Blue) claims Blue cleanly without interfering with Red!
+    collect_pickup_one_per_color(&mut state, PowerupKind::GlacialBounce, 1.0);
+    assert!(state.claimed_color_powerups[RainbowColor::Blue.index()].is_some());
+    assert_eq!(
+        state
+            .claimed_color_powerups
+            .iter()
+            .filter(|o| o.is_some())
+            .count(),
+        2
+    );
+
+    // 4. PrismMedkit heals & shows popup without locking any rainbow color slot!
+    state.player.hp = state.player.max_hp - 1;
+    collect_pickup_one_per_color(&mut state, PowerupKind::PrismMedkit, 1.0);
+    assert_eq!(state.player.hp, state.player.max_hp);
+    assert_eq!(
+        state
+            .claimed_color_powerups
+            .iter()
+            .filter(|o| o.is_some())
+            .count(),
+        2
+    );
+
+    // 5. Save/load roundtrips claimed_color_powerups and catalog stat bonuses!
+    let snap = serialize_run(&state);
+    let loaded = match parse_run(&snap) {
+        Ok(s) => s,
+        Err(err) => panic!("expected valid save snapshot, got {err}"),
+    };
+    assert_eq!(loaded.claimed_color_powerups, state.claimed_color_powerups);
+
+    // 6. Auto-showing card popup decays cleanly on its own without pausing gameplay!
+    for _ in 0..300 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+    }
+    assert!(
+        state.active_card_popup.is_none(),
+        "active_card_popup should fade out cleanly after its duration"
+    );
+}
+
+#[test]
+fn dungeon_obstacles_block_movement_and_enemy_bullets_and_ricochet_player_shots() {
+    use splits::domain::state::{DungeonObstacle, ObstacleKind, PlayerBullet};
+
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 909, 0);
+    state.wave_spawns_remaining = 5;
+    state.spawn_timer = 99.0;
+
+    // 1. Procedural dungeon rooms populate abundant solid obstacles + torches while keeping center clear!
+    assert!(
+        state.obstacles.len() >= 20,
+        "expected abundant dungeon room obstacles, got {}",
+        state.obstacles.len()
+    );
+    let center = Vec2::new(ARENA_WIDTH * 0.5, ARENA_HEIGHT * 0.5);
+    assert!(
+        state
+            .obstacles
+            .iter()
+            .all(|o| o.pos.dist_sq(center) >= 12.0 * 12.0),
+        "starting chamber center must remain clear of obstacles"
+    );
+    assert!(
+        state.obstacles.iter().any(|o| o.has_torch),
+        "dungeon should include torch-lit columns/walls"
+    );
+    let lights = collect_light_sources(&state);
+    assert!(
+        lights.len() >= 5,
+        "player lantern + 4 framing dungeon torch columns must emit dynamic light"
+    );
+
+    // 2. Place a test stone pillar right in front of the player to verify solid collision,
+    //    enemy bullet cover, and player bullet ricochet!
+    let pillar = DungeonObstacle {
+        kind: ObstacleKind::StonePillar,
+        pos: center + Vec2::new(4.0, 0.0),
+        half_w: 1.35,
+        half_h: 1.35,
+        has_torch: false,
+        vine_variant: 0,
+    };
+    state.obstacles = vec![pillar];
+    state.player.pos = center;
+
+    // Walk right directly into the pillar: player must stop outside the pillar's left edge!
+    let walk_right = MoveInput {
+        move_x: 1.0,
+        move_y: 0.0,
+        focus: false,
+    };
+    for _ in 0..45 {
+        engine::step(&mut state, FIXED_DT, walk_right);
+    }
+    assert!(
+        state.player.pos.x <= pillar.pos.x - pillar.half_w - 0.50,
+        "solid stone pillar must prevent player from walking through it (px={})",
+        state.player.pos.x
+    );
+
+    // 3. Enemy bullet fired into the pillar shatters on impact (tactical cover)!
+    state.enemy_bullets.clear();
+    state.enemy_bullets.push(EnemyBullet {
+        pos: pillar.pos + Vec2::new(2.0, 0.0),
+        vel: Vec2::new(-12.0, 0.0),
+        radius: 0.32,
+        lifetime: 3.0,
+        style: EnemyBulletStyle::Boss,
+        grazed: false,
+    });
+    for _ in 0..10 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+    }
+    assert!(
+        state.enemy_bullets.is_empty(),
+        "stone dungeon obstacle must block incoming enemy bullets"
+    );
+
+    // 4. Player bullet with bounces_left=1 ricochets off the stone pillar instead of passing through!
+    state.player_bullets.clear();
+    state.player_bullets.push(PlayerBullet {
+        pos: pillar.pos + Vec2::new(-2.0, 0.0),
+        vel: Vec2::new(20.0, 0.0),
+        damage: 10.0,
+        weapon: WeaponId::Carbine,
+        color: Some(splits::domain::types::RainbowColor::Blue),
+        pierce_left: 0,
+        bounces_left: 1,
+        homing: 0.0,
+        applies_burn: false,
+        applies_chill: false,
+        is_blade: false,
+        is_rail: false,
+        is_missile: false,
+        chain_level: 0,
+        lifetime: 2.0,
+        is_spark: false,
+        last_hit_enemy: None,
+    });
+    for _ in 0..8 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+    }
+    assert_eq!(state.player_bullets.len(), 1);
+    assert_eq!(state.player_bullets[0].bounces_left, 0);
+    assert!(
+        state.player_bullets[0].vel.x < 0.0,
+        "bouncing player bullet must reflect off solid stone obstacle"
+    );
+}

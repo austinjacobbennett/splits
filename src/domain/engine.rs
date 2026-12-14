@@ -4,6 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::domain::boss_gen::{generate_procedural_boss, BossTemplate, ProceduralBossProfile};
+use crate::domain::catalog::{catalog_powerup, roll_catalog_powerup_for_color};
 use crate::domain::config::{
     biome_spec, challenge_spec, class_spec, enemy_damage_for_time, enemy_hp_time_multiplier,
     enemy_spec, powerup_spec, time_damage_multiplier, wave_hp_multiplier, weapon_spec,
@@ -13,8 +14,9 @@ use crate::domain::config::{
 };
 use crate::domain::profile::Profile;
 use crate::domain::state::{
-    BloodDecal, Drone, Enemy, EnemyBullet, EnemyBulletStyle, EnvFeatureKind, EnvFeatureState,
-    FirePatch, GameState, LightSource, Particle, ParticleKind, Pickup, PlayerBullet, PowerupCard,
+    BloodDecal, CardShowcase, Drone, DungeonObstacle, Enemy, EnemyBullet, EnemyBulletStyle,
+    EnvFeatureKind, EnvFeatureState, FirePatch, GameState, LightSource, Particle, ParticleKind,
+    Pickup, PlayerBullet, PowerupCard,
 };
 use crate::domain::types::{
     ClassId, EnemyKind, MoveInput, PowerupKind, RainbowColor, Vec2, WeaponId,
@@ -24,6 +26,80 @@ const WALL_MARGIN: f32 = 0.6;
 const GRAZE_RADIUS: f32 = 1.50;
 const PICKUP_RADIUS: f32 = 1.05;
 const PICKUP_LIFETIME: f32 = 18.0;
+
+/// Resolves smooth circle-vs-AABB sliding against all solid dungeon room obstacles.
+#[must_use]
+pub fn resolve_obstacle_collision(pos: Vec2, radius: f32, obstacles: &[DungeonObstacle]) -> Vec2 {
+    let mut p = pos;
+    for obs in obstacles {
+        let min_x = obs.pos.x - obs.half_w;
+        let max_x = obs.pos.x + obs.half_w;
+        let min_y = obs.pos.y - obs.half_h;
+        let max_y = obs.pos.y + obs.half_h;
+        let closest_x = p.x.clamp(min_x, max_x);
+        let closest_y = p.y.clamp(min_y, max_y);
+        let dx = p.x - closest_x;
+        let dy = p.y - closest_y;
+        let dist_sq = dx * dx + dy * dy;
+        if dist_sq < radius * radius {
+            if dist_sq > 1e-6 {
+                let dist = dist_sq.sqrt();
+                let push = radius - dist;
+                p.x += (dx / dist) * push;
+                p.y += (dy / dist) * push;
+            } else {
+                // Center fell inside the AABB: push out along the shallowest axis.
+                let left_pen = (p.x - min_x) + radius;
+                let right_pen = (max_x - p.x) + radius;
+                let top_pen = (p.y - min_y) + radius;
+                let bot_pen = (max_y - p.y) + radius;
+                let min_pen = left_pen.min(right_pen).min(top_pen).min(bot_pen);
+                if (min_pen - left_pen).abs() < 1e-5 {
+                    p.x = min_x - radius;
+                } else if (min_pen - right_pen).abs() < 1e-5 {
+                    p.x = max_x + radius;
+                } else if (min_pen - top_pen).abs() < 1e-5 {
+                    p.y = min_y - radius;
+                } else {
+                    p.y = max_y + radius;
+                }
+            }
+        }
+    }
+    Vec2::new(
+        p.x.clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN),
+        p.y.clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN),
+    )
+}
+
+/// Checks if a projectile at `pos` with `radius` hits a solid obstacle; returns surface normal if hit.
+fn bullet_hits_obstacle(pos: Vec2, radius: f32, obstacles: &[DungeonObstacle]) -> Option<Vec2> {
+    for obs in obstacles {
+        let min_x = obs.pos.x - obs.half_w;
+        let max_x = obs.pos.x + obs.half_w;
+        let min_y = obs.pos.y - obs.half_h;
+        let max_y = obs.pos.y + obs.half_h;
+        let closest_x = pos.x.clamp(min_x, max_x);
+        let closest_y = pos.y.clamp(min_y, max_y);
+        let dx = pos.x - closest_x;
+        let dy = pos.y - closest_y;
+        let dist_sq = dx * dx + dy * dy;
+        if dist_sq <= radius * radius {
+            if dist_sq > 1e-6 {
+                let dist = dist_sq.sqrt();
+                return Some(Vec2::new(dx / dist, dy / dist));
+            }
+            let pen_x = (obs.half_w - (pos.x - obs.pos.x).abs()).max(0.0);
+            let pen_y = (obs.half_h - (pos.y - obs.pos.y).abs()).max(0.0);
+            return Some(if pen_x < pen_y {
+                Vec2::new(if pos.x < obs.pos.x { -1.0 } else { 1.0 }, 0.0)
+            } else {
+                Vec2::new(0.0, if pos.y < obs.pos.y { -1.0 } else { 1.0 })
+            });
+        }
+    }
+    None
+}
 
 /// Advances the game simulation by `dt` seconds (clamped defensively against invalid values).
 pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
@@ -56,13 +132,14 @@ pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
 }
 
 /// Collects every active dynamic light source in the arena:
-/// player lantern ring, zombie torches, roaring fire pools, spinning blood blades,
-/// autonomous hunter-seeker drones, rainbow pickups & rare light beacons, colored ammo,
-/// hypersonic rail beams, active biome features, orbital guards, and bright glow particles.
+/// player lantern ring, dungeon wall/pillar torches, zombie torches, roaring fire pools,
+/// spinning blood blades, autonomous hunter-seeker drones, rainbow pickups & rare light beacons,
+/// colored ammo, hypersonic rail beams, active biome features, orbital guards, and bright glow particles.
 #[must_use]
 pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
     let mut lights = Vec::with_capacity(
         1 + state.enemies.len()
+            + state.obstacles.len() / 2
             + state.drones.len()
             + state.pickups.len()
             + state.env_features.len()
@@ -77,6 +154,25 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         intensity: state.player.light_intensity,
         rgb: state.player.lantern_rgb,
     });
+
+    // 1b. Dungeon pillar & wall torches cast warm flickering amber pools across the stonework!
+    for obs in &state.obstacles {
+        if !obs.has_torch {
+            continue;
+        }
+        // Only emit light for torches within reasonable proximity of the player to keep lighting snappy.
+        if obs.pos.dist_sq(state.player.pos) > 36.0 * 36.0 {
+            continue;
+        }
+        let flicker =
+            0.88 + 0.14 * (state.elapsed * 10.5 + obs.pos.x * 0.7 + obs.pos.y * 0.4).sin();
+        lights.push(LightSource {
+            pos: obs.pos + Vec2::new(0.0, -obs.half_h * 0.45),
+            radius: 6.4 * flicker,
+            intensity: 0.90 * flicker,
+            rgb: [255, 152, 54],
+        });
+    }
 
     // 2. Orbital Guard indigo shields, Whirling Blood Scythes, and Hunter-Seeker Drones.
     for orb in state.player.orbit_positions() {
@@ -260,10 +356,10 @@ pub fn light_at(state: &GameState, lights: &[LightSource], pos: Vec2) -> (f32, [
     (brightness.clamp(0.0, 1.0), tint)
 }
 
-/// Registers a score-multiplier hit (kill or graze).
+/// Registers a score-multiplier hit (kill, graze, or repeat-color pickup).
 /// The earlier this triggers while `mult_timer` is still high, the larger the multiplier boost!
 pub fn register_multiplier_hit(state: &mut GameState, base_gain: f32) -> f32 {
-    let delta = if state.mult_timer > 0.0 && state.mult_timer_max > 0.0 {
+    let raw_delta = if state.mult_timer > 0.0 && state.mult_timer_max > 0.0 {
         let early_ratio = (state.mult_timer / state.mult_timer_max).clamp(0.0, 1.0);
         // Quadratic early-hit bonus: hitting immediately at full timer grants 3.0x base gain,
         // whereas hitting near timer expiration grants only 0.35x base gain.
@@ -271,6 +367,7 @@ pub fn register_multiplier_hit(state: &mut GameState, base_gain: f32) -> f32 {
     } else {
         base_gain * 0.50
     };
+    let delta = raw_delta * (1.0 + state.player.bonus_mult_gain_pct);
     state.score_mult = (state.score_mult + delta).min(25.0);
     state.peak_score_mult = state.peak_score_mult.max(state.score_mult);
     state.mult_timer = state.mult_timer_max;
@@ -302,10 +399,11 @@ pub fn trigger_blink_dash(state: &mut GameState) -> bool {
 
     let origin = state.player.pos;
     let dist = (6.4 + 0.85 * blink_w).min(11.5);
-    let dest = Vec2::new(
+    let raw_dest = Vec2::new(
         (origin.x + dir.x * dist).clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN),
         (origin.y + dir.y * dist).clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN),
     );
+    let dest = resolve_obstacle_collision(raw_dest, 0.55, &state.obstacles);
     state.player.pos = dest;
     state.player.invuln_timer = state.player.invuln_timer.max(0.45);
     state.player.dash_cooldown = (3.2 - 0.35 * blink_w).max(1.1);
@@ -327,6 +425,13 @@ fn update_timers(state: &mut GameState, dt: f32) {
     state.wave_banner_timer = (state.wave_banner_timer - dt).max(0.0);
     state.shake_timer = (state.shake_timer - dt).max(0.0);
     state.damage_flash_timer = (state.damage_flash_timer - dt).max(0.0);
+
+    if let Some(popup) = state.active_card_popup.as_mut() {
+        popup.timer -= dt;
+        if popup.timer <= 0.0 {
+            state.active_card_popup = None;
+        }
+    }
 
     if state.mult_timer > 0.0 {
         state.mult_timer = (state.mult_timer - dt).max(0.0);
@@ -377,21 +482,12 @@ fn update_player(state: &mut GameState, dt: f32, input: MoveInput) {
     };
     let stride_w = state.player.power_weight(PowerupKind::PhantomStride);
     let wake_w = state.player.power_weight(PowerupKind::SlipstreamWake);
-    let move_power_mult = (1.0 + 0.14 * stride_w + 0.12 * wake_w).min(2.25);
+    let move_power_mult =
+        (1.0 + 0.14 * stride_w + 0.12 * wake_w + state.player.bonus_speed_pct).min(2.45);
     let speed = spec.move_speed * speed_mult * move_power_mult;
     state.player.vel = dir.scale(speed);
-    state.player.pos = state.player.pos + state.player.vel.scale(dt);
-
-    state.player.pos.x = state
-        .player
-        .pos
-        .x
-        .clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN);
-    state.player.pos.y = state
-        .player
-        .pos
-        .y
-        .clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN);
+    let raw_pos = state.player.pos + state.player.vel.scale(dt);
+    state.player.pos = resolve_obstacle_collision(raw_pos, 0.55, &state.obstacles);
 
     // Movement powerup trails: Phantom Stride afterimages & Slipstream Afterburner fiery wake!
     if dir.len_sq() > 1e-4 {
@@ -617,9 +713,13 @@ fn pick_edge_spawn(state: &mut GameState) -> Vec2 {
     for _ in 0..10 {
         let angle = state.rng.range_f32(0.0, TAU);
         let dist = state.rng.range_f32(13.5, 19.5);
-        let candidate = Vec2::new(
-            (state.player.pos.x + angle.cos() * dist).clamp(1.2, ARENA_WIDTH - 1.2),
-            (state.player.pos.y + angle.sin() * dist).clamp(1.2, ARENA_HEIGHT - 1.2),
+        let candidate = resolve_obstacle_collision(
+            Vec2::new(
+                (state.player.pos.x + angle.cos() * dist).clamp(1.2, ARENA_WIDTH - 1.2),
+                (state.player.pos.y + angle.sin() * dist).clamp(1.2, ARENA_HEIGHT - 1.2),
+            ),
+            0.85,
+            &state.obstacles,
         );
         if candidate.dist_sq(state.player.pos) > 64.0 {
             return candidate;
@@ -633,9 +733,13 @@ fn pick_edge_spawn(state: &mut GameState) -> Vec2 {
     } else {
         Vec2::new(1.0, 0.0)
     };
-    Vec2::new(
-        (state.player.pos.x + dir.x * 15.0).clamp(1.2, ARENA_WIDTH - 1.2),
-        (state.player.pos.y + dir.y * 15.0).clamp(1.2, ARENA_HEIGHT - 1.2),
+    resolve_obstacle_collision(
+        Vec2::new(
+            (state.player.pos.x + dir.x * 15.0).clamp(1.2, ARENA_WIDTH - 1.2),
+            (state.player.pos.y + dir.y * 15.0).clamp(1.2, ARENA_HEIGHT - 1.2),
+        ),
+        0.85,
+        &state.obstacles,
     )
 }
 
@@ -669,8 +773,9 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
     } else {
         1.0
     };
-    let rate_mult =
-        c_spec.fire_rate_mult * focus_fire_bonus * (1.0 + 0.22 * yellow_weight + 0.28 * gatling_w);
+    let rate_mult = c_spec.fire_rate_mult
+        * focus_fire_bonus
+        * (1.0 + 0.22 * yellow_weight + 0.28 * gatling_w + state.player.bonus_rof_pct);
     state.player.fire_cooldown = (w_spec.fire_interval / rate_mult).max(0.045);
     state.player.shot_counter = state.player.shot_counter.wrapping_add(1);
 
@@ -689,6 +794,7 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
     let damage_mult = (1.0 + 0.28 * red_weight)
         * (1.0 + 0.32 * hollow_w)
         * (1.0 + 0.22 * target_lock_w)
+        * (1.0 + state.player.bonus_dmg_pct)
         * light_relic_bonus
         * time_dmg;
     let pierce = w_spec
@@ -703,7 +809,10 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
         || state.player.stack(PowerupKind::HellfireNapalm) > 0;
     let applies_chill = state.player.stack(PowerupKind::GlacialBounce) > 0;
     let is_blade = state.player.weapon == WeaponId::Sawblade;
-    let homing = w_spec.homing_strength + violet_weight * 1.6 + target_lock_w * 3.4;
+    let homing = w_spec.homing_strength
+        + violet_weight * 1.6
+        + target_lock_w * 3.4
+        + state.player.bonus_homing;
 
     let spread_total = if total_pellets <= 1 {
         0.0
@@ -1290,6 +1399,46 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                     .color
                     .map_or([255, 232, 92], RainbowColor::rgb);
                 spawn_colored_particles(state, p, ParticleKind::HitSpark, rgb, 2);
+            }
+        }
+
+        // Solid dungeon obstacles block normal bullets and ricochet bouncing shots!
+        // Hypersonic rail slugs punch straight through stone walls.
+        if !remove && !state.player_bullets[i].is_rail {
+            let b_pos = state.player_bullets[i].pos;
+            if let Some(normal) = bullet_hits_obstacle(b_pos, 0.22, &state.obstacles) {
+                if state.player_bullets[i].bounces_left > 0 {
+                    let v = state.player_bullets[i].vel;
+                    let dot = v.x * normal.x + v.y * normal.y;
+                    if dot < 0.0 {
+                        state.player_bullets[i].vel =
+                            Vec2::new(v.x - 2.0 * dot * normal.x, v.y - 2.0 * dot * normal.y);
+                    } else if normal.x.abs() >= normal.y.abs() {
+                        state.player_bullets[i].vel.x = -v.x;
+                    } else {
+                        state.player_bullets[i].vel.y = -v.y;
+                    }
+                    state.player_bullets[i].pos = resolve_obstacle_collision(
+                        b_pos + normal.scale(0.28),
+                        0.24,
+                        &state.obstacles,
+                    );
+                    state.player_bullets[i].bounces_left -= 1;
+                    state.player_bullets[i].last_hit_enemy = None;
+                    let rgb = state.player_bullets[i]
+                        .color
+                        .map_or([220, 232, 248], RainbowColor::rgb);
+                    spawn_colored_particles(state, b_pos, ParticleKind::HitSpark, rgb, 3);
+                } else {
+                    spawn_colored_particles(
+                        state,
+                        b_pos,
+                        ParticleKind::HitSpark,
+                        [178, 192, 196],
+                        2,
+                    );
+                    remove = true;
+                }
             }
         }
 
@@ -1906,10 +2055,8 @@ fn update_enemies(state: &mut GameState, dt: f32) {
         let speed = spec.speed * slowed * boss_speed_mult;
         state.enemies[i].vel = move_dir.scale(speed);
         let next_pos = state.enemies[i].pos + state.enemies[i].vel.scale(dt);
-        state.enemies[i].pos = Vec2::new(
-            next_pos.x.clamp(WALL_MARGIN, ARENA_WIDTH - WALL_MARGIN),
-            next_pos.y.clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN),
-        );
+        let enemy_rad = state.enemies[i].radius.min(0.85);
+        state.enemies[i].pos = resolve_obstacle_collision(next_pos, enemy_rad, &state.obstacles);
 
         state.enemies[i].fire_timer -= dt * slowed;
         if state.enemies[i].fire_timer <= 0.0 {
@@ -2657,6 +2804,12 @@ fn update_enemy_bullets(state: &mut GameState, dt: f32) {
         }
 
         let b_rad = state.enemy_bullets[i].radius;
+        if bullet_hits_obstacle(next_pos, b_rad * 0.75, &state.obstacles).is_some() {
+            state.enemy_bullets.swap_remove(i);
+            spawn_colored_particles(state, next_pos, ParticleKind::HitSpark, [162, 178, 184], 2);
+            continue;
+        }
+
         let dist_sq = next_pos.dist_sq(state.player.pos);
         let lethal_r = hit_r + b_rad;
 
@@ -2774,16 +2927,137 @@ fn update_pickups(state: &mut GameState, dt: f32) {
 
         if state.pickups[i].pos.dist_sq(state.player.pos) <= PICKUP_RADIUS * PICKUP_RADIUS {
             let pickup = state.pickups.swap_remove(i);
-            if state.card_draft_enabled && pickup.kind != PowerupKind::PrismMedkit {
+            if state.one_per_color_mode {
+                collect_pickup_one_per_color(state, pickup.kind, pickup.scarcity_mult);
+            } else if state.card_draft_enabled && pickup.kind != PowerupKind::PrismMedkit {
                 let cards = state.generate_card_draft(pickup.kind, pickup.scarcity_mult);
                 state.pending_cards = Some(cards);
                 return;
+            } else {
+                apply_powerup_with_mult(state, pickup.kind, pickup.scarcity_mult);
             }
-            apply_powerup_with_mult(state, pickup.kind, pickup.scarcity_mult);
         } else {
             i += 1;
         }
     }
+}
+
+/// Collects a powerup under the **One Powerup Per Color Per Round** rule:
+/// - **First time claiming a rainbow color** this round: rolls 1 of the 30 catalog powerups for
+///   that color (210 total across the 7 rainbow colors), locks that color slot, applies its core
+///   archetype + unique catalog stat perks, and immediately shows its illustrated `CardShowcase`!
+/// - **Repeat color pickup**: does NOT grant a second powerup — instead boosts the live Score
+///   Multiplier (respecting the early-hit timer), pulses the lantern, and displays a glowing
+///   Color Resonance Multiplier card!
+/// - **`PrismMedkit`**: heals +1 HP (or Shield) and flashes a Medkit card without locking a color.
+pub fn collect_pickup_one_per_color(state: &mut GameState, kind: PowerupKind, scarcity_mult: f32) {
+    let mult = scarcity_mult.clamp(0.55, 2.2);
+
+    if kind == PowerupKind::PrismMedkit {
+        apply_powerup_with_mult(state, kind, mult);
+        let spec = powerup_spec(kind);
+        state.active_card_popup = Some(CardShowcase {
+            card: PowerupCard {
+                kind,
+                rarity: spec.rarity,
+                title: "PRISMATIC MEDKIT".to_string(),
+                power_line: spec.power_summary.to_string(),
+                light_line: spec.light_summary.to_string(),
+                bonus_tag: format!("+1 HP / SHIELD  |  {mult:.2}x"),
+                scarcity_mult: mult,
+            },
+            color: None,
+            timer: 3.0,
+            max_timer: 3.0,
+            is_mult_boost: false,
+            mult_delta: 0.0,
+            new_mult: state.score_mult,
+        });
+        return;
+    }
+
+    let color = kind.rainbow_color().unwrap_or(RainbowColor::Yellow);
+    let slot_idx = color.index();
+
+    if let Some(claimed_id) = state.claimed_color_powerups[slot_idx] {
+        // Color already claimed this round -> boost Score Multiplier instead of adding a 2nd powerup!
+        state.summary.powerups_collected = state.summary.powerups_collected.saturating_add(1);
+        let p = state.player.pos;
+        trigger_env_with_color(state, p, color, 4.5);
+        state.player.light_surge_timer = state.player.light_surge_timer.max(1.8);
+
+        let delta = register_multiplier_hit(state, 0.85 * mult);
+        let bonus_pts = (100.0 * state.score_mult).round() as u64;
+        state.summary.score = state.summary.score.saturating_add(bonus_pts);
+        spawn_colored_particles(state, p, ParticleKind::HealNova, color.rgb(), 9);
+
+        let existing = catalog_powerup(claimed_id);
+        let color_name = color.name().to_uppercase();
+        state.push_toast(
+            format!(
+                "{color_name} RESONANCE! +{delta:.2}x MULT (NOW x{:.2})",
+                state.score_mult
+            ),
+            false,
+        );
+        state.active_card_popup = Some(CardShowcase {
+            card: PowerupCard {
+                kind: existing.archetype,
+                rarity: existing.rarity,
+                title: format!("{color_name} RESONANCE +{delta:.2}x"),
+                power_line: format!(
+                    "{color_name} SLOT CLAIMED ({}) - MULTIPLIER SURGE!",
+                    existing.name.to_uppercase()
+                ),
+                light_line: format!(
+                    "LIVE MULTIPLIER NOW x{:.2}  (+{bonus_pts} PTS)",
+                    state.score_mult
+                ),
+                bonus_tag: format!("+{delta:.2}x MULT  |  NOW x{:.2}", state.score_mult),
+                scarcity_mult: mult,
+            },
+            color: Some(color),
+            timer: 2.8,
+            max_timer: 2.8,
+            is_mult_boost: true,
+            mult_delta: delta,
+            new_mult: state.score_mult,
+        });
+        return;
+    }
+
+    // First time claiming this rainbow color this round -> roll 1 of 30 unique catalog powerups!
+    let cp = roll_catalog_powerup_for_color(&mut state.rng, color);
+    state.claimed_color_powerups[slot_idx] = Some(cp.id);
+
+    // Apply core archetype + unique catalog stat modifiers (and rare light bonus if dropped orb was rare).
+    let applied_kind = if kind.is_rare_light_relic() {
+        kind
+    } else {
+        cp.archetype
+    };
+    apply_powerup_with_mult(state, applied_kind, mult);
+    state.player.apply_catalog_mods(cp.mods, mult);
+
+    let color_name = color.name().to_uppercase();
+    let card_num = usize::from(cp.id) + 1;
+    state.active_card_popup = Some(CardShowcase {
+        card: PowerupCard {
+            kind: applied_kind,
+            rarity: cp.rarity,
+            title: cp.name.to_uppercase(),
+            power_line: cp.power_line.clone(),
+            light_line: cp.light_line.clone(),
+            bonus_tag: format!("{color_name} SLOT CLAIMED  |  #{card_num:03}/210  |  {mult:.2}x"),
+            scarcity_mult: mult,
+        },
+        color: Some(color),
+        timer: 4.0,
+        max_timer: 4.0,
+        is_mult_boost: false,
+        mult_delta: 0.0,
+        new_mult: state.score_mult,
+    });
 }
 
 /// Resolves the active 3-card powerup draft by choosing card `index` (`0..3`).

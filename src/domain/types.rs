@@ -205,6 +205,32 @@ impl RainbowColor {
     }
 
     #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Red => 0,
+            Self::Orange => 1,
+            Self::Yellow => 2,
+            Self::Green => 3,
+            Self::Blue => 4,
+            Self::Indigo => 5,
+            Self::Violet => 6,
+        }
+    }
+
+    #[must_use]
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            Self::Red => "RED",
+            Self::Orange => "ORG",
+            Self::Yellow => "YEL",
+            Self::Green => "GRN",
+            Self::Blue => "BLU",
+            Self::Indigo => "IND",
+            Self::Violet => "VIO",
+        }
+    }
+
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Red => "Red",

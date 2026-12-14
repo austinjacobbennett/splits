@@ -1,6 +1,7 @@
 //! Runtime entity state, dynamic lighting sources, and reactive environment features for SPLITS.
 
 use crate::domain::boss_gen::ProceduralBossProfile;
+use crate::domain::catalog::PowerMod;
 use crate::domain::config::{
     boss_for_wave, class_spec, powerup_spec, wave_spawn_count, ARENA_HEIGHT, ARENA_WIDTH,
     BASE_PLAYER_LIGHT_RADIUS, MAX_PLAYER_LIGHT_RADIUS,
@@ -10,6 +11,25 @@ use crate::domain::types::{
     BiomeKind, ChallengeId, ClassId, EnemyKind, Loadout, PowerupKind, PowerupRarity, RainbowColor,
     Rng, Vec2, WeaponId,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObstacleKind {
+    StonePillar,
+    MossyWall,
+    TorchColumn,
+    Sarcophagus,
+}
+
+/// Solid stone dungeon room obstacle that players and zombies walk around and that blocks bullets.
+#[derive(Debug, Clone, Copy)]
+pub struct DungeonObstacle {
+    pub kind: ObstacleKind,
+    pub pos: Vec2,
+    pub half_w: f32,
+    pub half_h: f32,
+    pub has_torch: bool,
+    pub vine_variant: u8,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvFeatureKind {
@@ -83,7 +103,7 @@ pub struct Drone {
     pub orbit_phase: f32,
 }
 
-/// Randomly generated illustrated Powerup Card presented in the 3-card draft overlay.
+/// Randomly generated illustrated Powerup Card presented on pickup or in drafts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PowerupCard {
     pub kind: PowerupKind,
@@ -93,6 +113,18 @@ pub struct PowerupCard {
     pub light_line: String,
     pub bonus_tag: String,
     pub scarcity_mult: f32,
+}
+
+/// Live non-blocking illustrated Powerup Card popup displayed immediately upon collecting a drop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardShowcase {
+    pub card: PowerupCard,
+    pub color: Option<RainbowColor>,
+    pub timer: f32,
+    pub max_timer: f32,
+    pub is_mult_boost: bool,
+    pub mult_delta: f32,
+    pub new_mult: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +157,12 @@ pub struct Player {
     pub powerups: [u8; PowerupKind::COUNT],
     /// Cumulative scarcity-weighted strength per powerup kind (affected by Master Drop Sheet).
     pub power_weights: [f32; PowerupKind::COUNT],
+    /// Cumulative stat perks from the 210-powerup rainbow catalog.
+    pub bonus_dmg_pct: f32,
+    pub bonus_rof_pct: f32,
+    pub bonus_speed_pct: f32,
+    pub bonus_homing: f32,
+    pub bonus_mult_gain_pct: f32,
     /// Player light ring radius in world units (starts small in darkness).
     pub light_radius: f32,
     /// Player lantern intensity multiplier (`~0.85` at start).
@@ -169,6 +207,11 @@ impl Player {
             vamp_kill_counter: 0,
             powerups: [0u8; PowerupKind::COUNT],
             power_weights: [0.0; PowerupKind::COUNT],
+            bonus_dmg_pct: 0.0,
+            bonus_rof_pct: 0.0,
+            bonus_speed_pct: 0.0,
+            bonus_homing: 0.0,
+            bonus_mult_gain_pct: 0.0,
             light_radius: BASE_PLAYER_LIGHT_RADIUS,
             light_intensity: 0.85,
             night_sight: 0.0,
@@ -182,6 +225,22 @@ impl Player {
             }
         }
         player
+    }
+
+    /// Applies unique catalog stat modifiers scaled by the drop's scarcity multiplier.
+    pub fn apply_catalog_mods(&mut self, mods: PowerMod, scarcity_mult: f32) {
+        let s = scarcity_mult.clamp(0.55, 2.2);
+        self.bonus_dmg_pct = (self.bonus_dmg_pct + mods.damage_pct * s).min(4.0);
+        self.bonus_rof_pct = (self.bonus_rof_pct + mods.fire_rate_pct * s).min(2.5);
+        self.bonus_speed_pct = (self.bonus_speed_pct + mods.move_speed_pct * s).min(1.25);
+        self.bonus_homing = (self.bonus_homing + mods.homing_bonus * s).min(12.0);
+        self.bonus_mult_gain_pct = (self.bonus_mult_gain_pct + mods.mult_gain_pct * s).min(3.0);
+        self.light_radius =
+            (self.light_radius + mods.light_radius_bonus * s).min(MAX_PLAYER_LIGHT_RADIUS);
+        self.night_sight = (self.night_sight + mods.night_sight_bonus * s).min(0.65);
+        if mods.bonus_shield > 0 {
+            self.shield = (self.shield + mods.bonus_shield).min(3);
+        }
     }
 
     pub fn add_powerup_stack(&mut self, kind: PowerupKind, scarcity_mult: f32) {
@@ -532,6 +591,8 @@ pub struct GameState {
     pub player: Player,
     pub biome: BiomeKind,
     pub env_features: Vec<EnvFeature>,
+    /// Solid 32-bit dungeon room obstacles (stone pillars, mossy walls, torch columns, sarcophagi).
+    pub obstacles: Vec<DungeonObstacle>,
     pub blood_decals: Vec<BloodDecal>,
     pub fire_patches: Vec<FirePatch>,
     pub drones: Vec<Drone>,
@@ -570,9 +631,17 @@ pub struct GameState {
     pub unlocked_this_run: Vec<ChallengeId>,
     pub known_completed_mask: u32,
     pub ledger_dirty: bool,
-    /// When `true` (GUI mode), picking up non-medkit powerups opens a 3-Card Draft overlay.
+    /// When `true`, picking up a powerup claims at most ONE catalog powerup per rainbow color
+    /// per round, auto-displays its illustrated Powerup Card on-screen without freezing combat,
+    /// and turns any repeat color pickup into a live Score Multiplier boost!
+    pub one_per_color_mode: bool,
+    /// Catalog powerup ID (`0..210`) claimed for each of the 7 rainbow colors (`Red..Violet`) this round.
+    pub claimed_color_powerups: [Option<u16>; 7],
+    /// Non-blocking illustrated Powerup Card currently displayed on screen after a pickup.
+    pub active_card_popup: Option<CardShowcase>,
+    /// Legacy optional 3-Card Draft overlay flag (disabled when `one_per_color_mode` is active).
     pub card_draft_enabled: bool,
-    /// Active 3 randomly generated powerup cards waiting for player selection.
+    /// Active 3 randomly generated powerup cards waiting for player selection (legacy draft mode).
     pub pending_cards: Option<[PowerupCard; 3]>,
 }
 
@@ -598,6 +667,7 @@ impl GameState {
             player,
             biome: starting_biome,
             env_features: Vec::new(),
+            obstacles: Vec::new(),
             blood_decals: Vec::new(),
             fire_patches: Vec::new(),
             drones: Vec::new(),
@@ -634,6 +704,9 @@ impl GameState {
             unlocked_this_run: Vec::new(),
             known_completed_mask: already_completed_mask,
             ledger_dirty: false,
+            one_per_color_mode: false,
+            claimed_color_powerups: [None; 7],
+            active_card_popup: None,
             card_draft_enabled: false,
             pending_cards: None,
         };
@@ -679,9 +752,11 @@ impl GameState {
         self.spawn_timer = 0.35;
     }
 
-    /// Procedurally populates the expansive `240x160` world with 45 deterministic seed-driven landmarks.
+    /// Procedurally populates the expansive `240x160` dungeon with 45 seed-driven landmarks
+    /// and ~60 solid stone/moss/vine room obstacles (pillars, mossy walls, torch columns, sarcophagi).
     pub fn populate_biome_features(&mut self) {
         self.env_features.clear();
+        self.obstacles.clear();
         let make = |kind: EnvFeatureKind, x: f32, y: f32, radius: f32| EnvFeature {
             kind,
             pos: Vec2::new(
@@ -748,6 +823,104 @@ impl GameState {
                 let y = 6.0 + (r as f32) * cell_h + map_rng.range_f32(2.0, cell_h - 2.0);
                 let (kind, radius) = palette[map_rng.gen_index(palette.len())];
                 self.env_features.push(make(kind, x, y, radius));
+            }
+        }
+
+        // --- Solid 32-bit Dungeon Room Obstacles ---
+        // 4 atmospheric moss-and-vine Torch Columns framing the starting chamber,
+        // keeping a clean 12-unit open sanctuary around world center (120, 80).
+        let chamber_pillars = [
+            (center.x - 13.0, center.y - 9.0, 0u8),
+            (center.x + 13.0, center.y - 9.0, 1u8),
+            (center.x - 13.0, center.y + 9.0, 2u8),
+            (center.x + 13.0, center.y + 9.0, 3u8),
+        ];
+        for (px, py, variant) in chamber_pillars {
+            let pos = Vec2::new(px, py);
+            if self.player.pos.dist_sq(pos) < 2.6 * 2.6 {
+                continue;
+            }
+            self.obstacles.push(DungeonObstacle {
+                kind: ObstacleKind::TorchColumn,
+                pos,
+                half_w: 1.35,
+                half_h: 1.35,
+                has_torch: true,
+                vine_variant: variant,
+            });
+        }
+
+        // 2 flanking mossy stone walls outside the starter chamber for immediate tactical cover.
+        for (wx, wy, variant) in [
+            (center.x - 17.5, center.y + 0.5, 1u8),
+            (center.x + 17.5, center.y - 0.5, 2u8),
+        ] {
+            let pos = Vec2::new(wx, wy);
+            if self.player.pos.dist_sq(pos) < 3.4 * 3.4 {
+                continue;
+            }
+            self.obstacles.push(DungeonObstacle {
+                kind: ObstacleKind::MossyWall,
+                pos,
+                half_w: 2.35,
+                half_h: 1.25,
+                has_torch: false,
+                vine_variant: variant,
+            });
+        }
+
+        // Stratified dungeon pillars, mossy walls, torch columns, and stone sarcophagi across the map.
+        let mut obs_rng = Rng::new(
+            self.seed
+                .wrapping_add(u64::from(self.wave).wrapping_mul(0xD1B5_4A32_D192_ED03))
+                .wrapping_add(0x517C_C1B7_2722_0A95),
+        );
+        let o_cols = 8usize;
+        let o_rows = 7usize;
+        let o_w = (ARENA_WIDTH - 16.0) / (o_cols as f32);
+        let o_h = (ARENA_HEIGHT - 16.0) / (o_rows as f32);
+        for r in 0..o_rows {
+            for c in 0..o_cols {
+                let x = 8.0 + (c as f32) * o_w + obs_rng.range_f32(3.0, o_w - 3.0);
+                let y = 8.0 + (r as f32) * o_h + obs_rng.range_f32(3.0, o_h - 3.0);
+                let pos = Vec2::new(x, y);
+                // Keep the starting sanctuary and immediate player spawn completely unobstructed.
+                if pos.dist_sq(center) < 12.5 * 12.5 {
+                    continue;
+                }
+                if self.player.pos.dist_sq(pos) < 5.0 * 5.0 {
+                    continue;
+                }
+                // Keep clean spacing from interactive biome features and other obstacles.
+                if self
+                    .env_features
+                    .iter()
+                    .any(|f| f.pos.dist_sq(pos) < (f.radius + 3.2) * (f.radius + 3.2))
+                {
+                    continue;
+                }
+                if self
+                    .obstacles
+                    .iter()
+                    .any(|o| o.pos.dist_sq(pos) < 7.0 * 7.0)
+                {
+                    continue;
+                }
+                let roll = obs_rng.gen_index(10);
+                let (kind, half_w, half_h, has_torch) = match roll {
+                    0..=2 => (ObstacleKind::StonePillar, 1.35, 1.35, false),
+                    3..=5 => (ObstacleKind::MossyWall, 2.35, 1.25, obs_rng.chance(0.35)),
+                    6..=7 => (ObstacleKind::TorchColumn, 1.35, 1.35, true),
+                    _ => (ObstacleKind::Sarcophagus, 2.1, 1.25, obs_rng.chance(0.25)),
+                };
+                self.obstacles.push(DungeonObstacle {
+                    kind,
+                    pos,
+                    half_w,
+                    half_h,
+                    has_torch,
+                    vine_variant: obs_rng.gen_index(4) as u8,
+                });
             }
         }
     }

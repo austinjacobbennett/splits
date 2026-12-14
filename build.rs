@@ -20,8 +20,8 @@ fn main() {
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.6.1.0" processorArchitecture="*" name="SPLITS.Game" type="win32"/>
-  <description>SPLITS — 8-Bit Roguelike Bullet-Hell Zombie Shooter</description>
+  <assemblyIdentity version="0.7.0.0" processorArchitecture="*" name="SPLITS.Game" type="win32"/>
+  <description>SPLITS — 32-Bit Dungeon Roguelike Bullet-Hell Zombie Shooter</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

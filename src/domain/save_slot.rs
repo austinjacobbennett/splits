@@ -99,6 +99,20 @@ pub fn serialize_run(state: &GameState) -> String {
         "{},{},{}",
         state.player.lantern_rgb[0], state.player.lantern_rgb[1], state.player.lantern_rgb[2]
     );
+    let claimed_colors = state
+        .claimed_color_powerups
+        .iter()
+        .map(|opt| opt.map_or_else(|| "-".to_string(), |id| id.to_string()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let player_bonuses = format!(
+        "{:.4},{:.4},{:.4},{:.4},{:.4}",
+        state.player.bonus_dmg_pct,
+        state.player.bonus_rof_pct,
+        state.player.bonus_speed_pct,
+        state.player.bonus_homing,
+        state.player.bonus_mult_gain_pct
+    );
 
     out.push_str(&format!(
         "version={RUN_SAVE_VERSION}\n\
@@ -121,6 +135,7 @@ pub fn serialize_run(state: &GameState) -> String {
          mult_timer={:.4}\n\
          next_enemy_id={}\n\
          known_completed_mask={}\n\
+         claimed_colors={claimed_colors}\n\
          player_x={:.4}\n\
          player_y={:.4}\n\
          player_hp={}\n\
@@ -137,6 +152,7 @@ pub fn serialize_run(state: &GameState) -> String {
          player_orbit_angle={:.4}\n\
          player_powerups={powerups}\n\
          player_weights={weights}\n\
+         player_bonuses={player_bonuses}\n\
          sum_wave={}\n\
          sum_kills={}\n\
          sum_grazes={}\n\
@@ -254,6 +270,8 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     let mut player_orbit_angle: f32 = 0.0;
     let mut player_powerups = [0u8; PowerupKind::COUNT];
     let mut player_weights = [0.0f32; PowerupKind::COUNT];
+    let mut player_bonuses = [0.0f32; 5];
+    let mut claimed_colors: [Option<u16>; 7] = [None; 7];
 
     let mut summary = RunSummary::default();
     let mut drop_ledger = DropLedger::default();
@@ -331,6 +349,18 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
             "mult_timer" => mult_timer = parse_finite(key, val)?.clamp(0.0, 10.0),
             "next_enemy_id" => next_enemy_id = parse_num::<u32>(key, val)?.max(1),
             "known_completed_mask" => known_completed_mask = parse_num(key, val)?,
+            "claimed_colors" => {
+                for (i, tok) in val.split(',').enumerate().take(7) {
+                    let t = tok.trim();
+                    if t == "-" || t.is_empty() {
+                        claimed_colors[i] = None;
+                    } else if let Ok(id) = t.parse::<u16>() {
+                        if usize::from(id) < crate::domain::catalog::CATALOG_COUNT {
+                            claimed_colors[i] = Some(id);
+                        }
+                    }
+                }
+            }
             "player_x" => player_x = parse_finite(key, val)?.clamp(0.6, ARENA_WIDTH - 0.6),
             "player_y" => player_y = parse_finite(key, val)?.clamp(0.6, ARENA_HEIGHT - 0.6),
             "player_hp" => player_hp = parse_num::<i32>(key, val)?.max(1),
@@ -365,6 +395,11 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
             "player_weights" => {
                 for (i, tok) in val.split(',').enumerate().take(PowerupKind::COUNT) {
                     player_weights[i] = parse_finite(key, tok.trim())?.clamp(0.0, 20.0);
+                }
+            }
+            "player_bonuses" => {
+                for (i, tok) in val.split(',').enumerate().take(5) {
+                    player_bonuses[i] = parse_finite(key, tok.trim())?.clamp(0.0, 15.0);
                 }
             }
             "sum_wave" => summary.wave_reached = parse_num(key, val)?,
@@ -475,6 +510,7 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
     state.elapsed = elapsed;
     state.wave = wave;
     state.biome = biome;
+    state.claimed_color_powerups = claimed_colors;
     state.player = Player {
         pos: Vec2::new(player_x, player_y),
         vel: Vec2::ZERO,
@@ -501,6 +537,11 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
         vamp_kill_counter: player_vamp_counter,
         powerups: player_powerups,
         power_weights: player_weights,
+        bonus_dmg_pct: player_bonuses[0],
+        bonus_rof_pct: player_bonuses[1],
+        bonus_speed_pct: player_bonuses[2],
+        bonus_homing: player_bonuses[3],
+        bonus_mult_gain_pct: player_bonuses[4],
         light_radius: player_light_radius,
         light_intensity: player_light_intensity,
         night_sight: player_night_sight,
