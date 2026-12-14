@@ -1054,3 +1054,49 @@ fn mid_run_save_slots_roundtrip_full_state_and_reject_corrupt_or_invalid_slots()
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn virtual_camera_is_right_side_up_and_aligns_with_mouse_viewport() {
+    use macroquad::prelude::{vec3, Camera};
+    use splits::gui::game_app::{build_virtual_camera, compute_viewport_for};
+
+    // Regression test for upside-down game window bug:
+    // macroquad's Camera2D::matrix() applies invert_y = -1.0 when rendering to screen,
+    // so virtual y=0 MUST map to positive OpenGL NDC y (+1.0 at 16:9, top of window)
+    // and virtual y=720 MUST map to negative OpenGL NDC y (-1.0 at 16:9, bottom of window).
+    for (sw, sh) in [
+        (1280.0_f32, 720.0_f32),
+        (1920.0, 1080.0),
+        (2560.0, 1080.0),
+        (1024.0, 768.0),
+    ] {
+        let cam = build_virtual_camera(sw, sh);
+        let mat = cam.matrix();
+
+        let top_left = mat.transform_point3(vec3(0.0, 0.0, 0.0));
+        let bottom_right = mat.transform_point3(vec3(1280.0, 720.0, 0.0));
+        let center = mat.transform_point3(vec3(640.0, 360.0, 0.0));
+
+        assert!(
+            top_left.y > 0.0 && bottom_right.y < 0.0,
+            "camera flipped upside down for {sw}x{sh}: top_left={top_left:?}, bottom_right={bottom_right:?}"
+        );
+        assert!(
+            top_left.x < 0.0 && bottom_right.x > 0.0,
+            "camera flipped horizontally for {sw}x{sh}: top_left={top_left:?}, bottom_right={bottom_right:?}"
+        );
+        assert!(center.x.abs() < 1e-4 && center.y.abs() < 1e-4);
+
+        // Verify exact pixel alignment between rendered NDC and mouse viewport math!
+        let (scale, off_x, off_y) = compute_viewport_for(sw, sh);
+        let rendered_top_px = (0.5 - top_left.y * 0.5) * sh;
+        let rendered_left_px = (top_left.x * 0.5 + 0.5) * sw;
+        let rendered_bottom_px = (0.5 - bottom_right.y * 0.5) * sh;
+        let rendered_right_px = (bottom_right.x * 0.5 + 0.5) * sw;
+
+        assert!((rendered_left_px - off_x).abs() < 1e-3);
+        assert!((rendered_top_px - off_y).abs() < 1e-3);
+        assert!((rendered_right_px - (off_x + 1280.0 * scale)).abs() < 1e-3);
+        assert!((rendered_bottom_px - (off_y + 720.0 * scale)).abs() < 1e-3);
+    }
+}

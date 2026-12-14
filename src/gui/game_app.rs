@@ -334,14 +334,8 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
         let vm = vec2((raw_mx - off_x) / scale, (raw_my - off_y) / scale);
         let clicked = is_mouse_button_pressed(MouseButton::Left);
 
-        set_camera(&Camera2D {
-            zoom: vec2(
-                2.0 / VIRTUAL_W * (scale * VIRTUAL_W / screen_width()),
-                -2.0 / VIRTUAL_H * (scale * VIRTUAL_H / screen_height()),
-            ),
-            target: vec2(VIRTUAL_W * 0.5, VIRTUAL_H * 0.5),
-            ..Default::default()
-        });
+        let camera = build_virtual_camera(screen_width(), screen_height());
+        set_camera(&camera);
 
         clear_background(Color::from_rgba(6, 7, 12, 255));
 
@@ -390,13 +384,37 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
     }
 }
 
-fn compute_viewport() -> (f32, f32, f32) {
-    let sw = screen_width().max(1.0);
-    let sh = screen_height().max(1.0);
+/// Computes letterboxed `(scale, offset_x, offset_y)` for mapping `1280x720` virtual coordinates
+/// into a physical window of `(screen_w, screen_h)`.
+#[must_use]
+pub fn compute_viewport_for(screen_w: f32, screen_h: f32) -> (f32, f32, f32) {
+    let sw = screen_w.max(1.0);
+    let sh = screen_h.max(1.0);
     let scale = (sw / VIRTUAL_W).min(sh / VIRTUAL_H);
     let off_x = (sw - VIRTUAL_W * scale) * 0.5;
     let off_y = (sh - VIRTUAL_H * scale) * 0.5;
     (scale, off_x, off_y)
+}
+
+/// Builds the letterboxed 2D virtual camera (`1280x720`, origin at top-left, +Y downward).
+///
+/// NOTE: `macroquad::camera::Camera2D::matrix()` already multiplies `zoom.y` by `-1.0` when
+/// `render_target` is `None` (rendering to the window), so `zoom.y` MUST be positive here so
+/// `y = 0` maps to NDC `+1.0` (top) and `y = VIRTUAL_H` maps to NDC `-1.0` (bottom).
+#[must_use]
+pub fn build_virtual_camera(screen_w: f32, screen_h: f32) -> Camera2D {
+    let sw = screen_w.max(1.0);
+    let sh = screen_h.max(1.0);
+    let (scale, _, _) = compute_viewport_for(sw, sh);
+    Camera2D {
+        zoom: vec2(2.0 * scale / sw, 2.0 * scale / sh),
+        target: vec2(VIRTUAL_W * 0.5, VIRTUAL_H * 0.5),
+        ..Default::default()
+    }
+}
+
+fn compute_viewport() -> (f32, f32, f32) {
+    compute_viewport_for(screen_width(), screen_height())
 }
 
 fn rgb_to_mq(rgb: [u8; 3], a: u8) -> Color {
