@@ -7,22 +7,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use macroquad::prelude::*;
 
 use crate::domain::config::{
-    biome_spec, challenge_spec, class_spec, enemy_damage_for_time, enemy_spec, powerup_spec,
-    time_damage_multiplier, weapon_spec, ARENA_HEIGHT, ARENA_WIDTH, FIXED_DT, VIEWPORT_HEIGHT,
-    VIEWPORT_WIDTH,
+    biome_spec, boss_for_wave, challenge_spec, class_spec, enemy_damage_for_time, enemy_spec,
+    powerup_spec, time_damage_multiplier, weapon_spec, ARENA_HEIGHT, ARENA_WIDTH, FIXED_DT,
+    VIEWPORT_HEIGHT, VIEWPORT_WIDTH,
 };
-use crate::domain::engine::{self, collect_light_sources};
+use crate::domain::engine::{self, choose_powerup_card, collect_light_sources};
 use crate::domain::profile::Profile;
 use crate::domain::save_slot::{
     delete_run_slot, list_save_slots, load_run_slot, save_run_slot, SaveSlotMeta, SAVE_SLOT_COUNT,
 };
-use crate::domain::settings::GameSettings;
+use crate::domain::settings::{GameSettings, ParticleDensity};
 use crate::domain::state::{
-    EnemyBulletStyle, EnvFeatureKind, EnvFeatureState, GameState, LightSource,
+    EnemyBulletStyle, EnvFeatureKind, EnvFeatureState, GameState, LightSource, ParticleKind,
 };
 use crate::domain::types::{
     parse_or_hash_seed, BiomeKind, ChallengeId, ClassId, EnemyKind, Loadout, MoveInput,
-    PowerupKind, RainbowColor, WeaponId,
+    PowerupKind, PowerupRarity, RainbowColor, WeaponId,
 };
 use crate::gui::audio::SoundBank;
 use crate::gui::launcher::{spawn_launcher_process, LauncherConfig};
@@ -49,7 +49,9 @@ enum GuiScreen {
     Challenges,
     DropSheet,
     Playing,
+    CardDraft,
     Paused,
+    PauseSettings,
     GameOver,
 }
 
@@ -95,7 +97,7 @@ impl LightmapBuffer {
         cam: crate::domain::types::Vec2,
     ) {
         let ambient_dark = biome_spec(state.biome).ambient_darkness;
-        let base_vis = ((1.0 - ambient_dark) + state.player.night_sight).clamp(0.02, 0.45);
+        let base_vis = ((1.0 - ambient_dark) + state.player.night_sight).clamp(0.02, 0.72);
         let bytes = &mut self.image.bytes;
 
         // Cull lights outside the active camera viewport + radius for blazing-fast huge-map frames!
@@ -136,7 +138,7 @@ impl LightmapBuffer {
 
                 let clamped_vis = vis.clamp(0.0, 1.0);
                 let dark_alpha = ((1.0 - clamped_vis) * 250.0).clamp(0.0, 250.0) as u8;
-                let tint_strength = ((clamped_vis - base_vis).clamp(0.0, 0.45) * 0.65).min(0.32);
+                let tint_strength = ((clamped_vis - base_vis).clamp(0.0, 0.58) * 0.82).min(0.46);
                 let idx = (ly * LIGHTMAP_W + lx) * 4;
                 if idx + 4 <= bytes.len() {
                     bytes[idx] = (tr * tint_strength * 255.0).clamp(0.0, 255.0) as u8;
@@ -164,7 +166,11 @@ struct GuiApp {
     loadout_error: Option<String>,
     save_slots: [Option<SaveSlotMeta>; SAVE_SLOT_COUNT],
     save_slot_index: usize,
+    pause_cursor: usize,
+    settings_cursor: usize,
     pause_status: Option<String>,
+    card_cursor: usize,
+    card_lockout: f32,
     game: Option<GameState>,
     accumulator: f32,
     focus_toggled: bool,
@@ -194,7 +200,11 @@ impl GuiApp {
             loadout_error: None,
             save_slots,
             save_slot_index: 0,
+            pause_cursor: 0,
+            settings_cursor: 0,
             pause_status: None,
+            card_cursor: 0,
+            card_lockout: 0.0,
             game: None,
             accumulator: 0.0,
             focus_toggled: false,
@@ -250,12 +260,14 @@ impl GuiApp {
             return;
         }
         let seed = self.resolved_seed();
-        self.game = Some(GameState::with_ledger(
+        let mut state = GameState::with_ledger(
             self.loadout.clone(),
             seed,
             self.profile.completed_mask,
             self.profile.drop_ledger,
-        ));
+        );
+        state.card_draft_enabled = true;
+        self.game = Some(state);
         self.accumulator = 0.0;
         self.focus_toggled = false;
         self.pause_status = None;
@@ -289,6 +301,7 @@ impl GuiApp {
                     let l_count = loaded.drop_ledger.count(kind);
                     loaded.drop_ledger.counts[kind.index()] = p_count.max(l_count);
                 }
+                loaded.card_draft_enabled = true;
                 self.seed_input = loaded.seed.to_string();
                 self.loadout = loaded.loadout.clone();
                 self.game = Some(loaded);
@@ -328,6 +341,7 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
     loop {
         let dt = get_frame_time().min(0.1);
         app.anim_time += dt;
+        app.card_lockout = (app.card_lockout - dt).max(0.0);
 
         let (scale, off_x, off_y) = compute_viewport();
         let (raw_mx, raw_my) = mouse_position();
@@ -359,9 +373,17 @@ async fn game_loop(cfg: LauncherConfig, settings: GameSettings) {
                 step_gameplay(&mut app, &sounds, dt);
                 draw_gameplay_scene(&app, &sprites, &mut lightmap, false);
             }
+            GuiScreen::CardDraft => {
+                draw_gameplay_scene(&app, &sprites, &mut lightmap, false);
+                update_and_draw_card_draft(&mut app, &sprites, &sounds, vm, clicked);
+            }
             GuiScreen::Paused => {
                 draw_gameplay_scene(&app, &sprites, &mut lightmap, true);
                 update_pause_overlay(&mut app, &sounds, vm, clicked);
+            }
+            GuiScreen::PauseSettings => {
+                draw_gameplay_scene(&app, &sprites, &mut lightmap, false);
+                update_and_draw_pause_settings(&mut app, &mut sounds, vm, clicked);
             }
             GuiScreen::GameOver => {
                 update_and_draw_game_over(&mut app, &sounds, vm, clicked);
@@ -878,50 +900,54 @@ fn update_and_draw_drop_sheet(
         let spec = powerup_spec(*kind);
         let count = ledger.count(*kind);
         let mult = ledger.multiplier_for(*kind);
-        let y = 112.0 + (idx as f32) * 63.0;
+        let col_idx = idx / 7;
+        let row_idx = idx % 7;
+        let x = 36.0 + (col_idx as f32) * 608.0;
+        let y = 112.0 + (row_idx as f32) * 72.0;
         let rgb = kind.rgb();
+        let frame_rgb = spec.rarity.frame_rgb();
 
-        draw_rectangle(42.0, y, 1196.0, 56.0, Color::from_rgba(16, 19, 30, 255));
-        draw_rectangle_lines(42.0, y, 1196.0, 56.0, 1.5, rgb_to_mq(rgb, 180));
-        draw_rectangle(46.0, y + 4.0, 8.0, 48.0, rgb_to_mq(rgb, 255));
+        draw_rectangle(x, y, 594.0, 64.0, Color::from_rgba(16, 19, 30, 255));
+        draw_rectangle_lines(x, y, 594.0, 64.0, 1.5, rgb_to_mq(frame_rgb, 190));
+        draw_rectangle(x + 4.0, y + 4.0, 6.0, 56.0, rgb_to_mq(rgb, 255));
         draw_texture_ex(
             sprites.powerup_sprite(*kind),
-            64.0,
-            y + 12.0,
+            x + 18.0,
+            y + 14.0,
             WHITE,
             DrawTextureParams {
-                dest_size: Some(vec2(32.0, 32.0)),
+                dest_size: Some(vec2(36.0, 36.0)),
                 ..Default::default()
             },
         );
 
         draw_text(
             format!("[{}] {}", spec.color_label, spec.name),
-            108.0,
-            y + 26.0,
-            21.0,
+            x + 62.0,
+            y + 24.0,
+            18.5,
             rgb_to_mq(rgb, 255),
         );
         draw_text(
-            format!("{}  |  {}", spec.power_summary, spec.light_summary),
-            108.0,
-            y + 47.0,
-            14.0,
-            Color::from_rgba(182, 194, 224, 255),
+            spec.rarity.label(),
+            x + 332.0,
+            y + 22.0,
+            13.5,
+            rgb_to_mq(frame_rgb, 230),
         );
         draw_text(
-            format!("Zombies: {}", spec.zombie_summary),
-            620.0,
-            y + 24.0,
-            14.0,
-            Color::from_rgba(220, 226, 245, 255),
+            spec.power_summary,
+            x + 62.0,
+            y + 42.0,
+            13.0,
+            Color::from_rgba(196, 206, 234, 255),
         );
         draw_text(
-            format!("Env: {}", spec.env_summary),
-            620.0,
-            y + 45.0,
-            14.0,
-            Color::from_rgba(148, 212, 196, 255),
+            spec.light_summary,
+            x + 62.0,
+            y + 57.0,
+            12.5,
+            Color::from_rgba(148, 214, 198, 255),
         );
 
         let mult_col = if mult >= 1.25 {
@@ -931,14 +957,8 @@ fn update_and_draw_drop_sheet(
         } else {
             Color::from_rgba(72, 232, 142, 255)
         };
-        draw_text(format!("COUNT: {count}"), 1068.0, y + 24.0, 17.0, WHITE);
-        draw_text(
-            format!("MULT: {mult:.2}x"),
-            1068.0,
-            y + 46.0,
-            20.0,
-            mult_col,
-        );
+        draw_text(format!("#{count}"), x + 506.0, y + 25.0, 16.5, WHITE);
+        draw_text(format!("{mult:.2}x"), x + 506.0, y + 49.0, 19.0, mult_col);
     }
 
     let back_rect = Rect::new(42.0, 636.0, 220.0, 44.0);
@@ -1433,9 +1453,9 @@ fn adjust_gui_loadout(app: &mut GuiApp, row: usize, delta: isize) {
                 return;
             }
             let mut opts: Vec<Option<PowerupKind>> =
-                Vec::with_capacity(PowerupKind::STACKABLE.len() + 1);
+                Vec::with_capacity(PowerupKind::STARTER_ELIGIBLE.len() + 1);
             opts.push(None);
-            for &p in &PowerupKind::STACKABLE {
+            for &p in &PowerupKind::STARTER_ELIGIBLE {
                 opts.push(Some(p));
             }
             let cur = opts
@@ -1570,6 +1590,7 @@ fn update_and_draw_challenges(app: &mut GuiApp, sounds: &SoundBank, vm: Vec2, cl
 fn step_gameplay(app: &mut GuiApp, sounds: &SoundBank, dt: f32) {
     if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P) {
         app.pause_status = None;
+        app.pause_cursor = 0;
         app.screen = GuiScreen::Paused;
         sounds.play_ui_blip(&app.settings);
         return;
@@ -1613,6 +1634,7 @@ fn step_gameplay(app: &mut GuiApp, sounds: &SoundBank, dt: f32) {
 
     app.accumulator = (app.accumulator + dt).min(0.15);
     let mut finished = false;
+    let mut opened_card_draft = false;
 
     while app.accumulator >= FIXED_DT {
         app.accumulator -= FIXED_DT;
@@ -1656,11 +1678,23 @@ fn step_gameplay(app: &mut GuiApp, sounds: &SoundBank, dt: f32) {
                 app.profile.completed_mask |= game.known_completed_mask;
                 let _ = app.profile.save(&app.cfg.save_path);
             }
+            if game.pending_cards.is_some() {
+                sounds.play_sfx(sounds.powerup.as_ref(), &app.settings, 0.95);
+                opened_card_draft = true;
+                break;
+            }
             if game.game_over {
                 finished = true;
                 break;
             }
         }
+    }
+
+    if opened_card_draft {
+        app.card_cursor = 0;
+        app.card_lockout = 0.24;
+        app.screen = GuiScreen::CardDraft;
+        return;
     }
 
     if finished {
@@ -1693,36 +1727,30 @@ fn draw_gameplay_scene(
     let dmg_mult = time_damage_multiplier(state.elapsed);
     let incoming_hit = enemy_damage_for_time(state.elapsed);
 
-    // Top bar: Biome, Wave, Time, Damage Scaling, Seed (or Boss HP).
+    // Top bar: Dynamic Boss HP Bar (all 3 boss archetypes!) or Wave / Biome / Time / Scaling / Seed.
     if let Some(boss) = state.active_boss() {
         let ratio = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
-        draw_text(
-            "THE MARROW KING",
-            ARENA_X,
-            34.0,
-            25.0,
-            Color::from_rgba(255, 64, 96, 255),
-        );
+        let boss_name = enemy_spec(boss.kind).name.to_uppercase();
+        let boss_col = match boss.kind {
+            EnemyKind::BossPyreJuggernaut => Color::from_rgba(255, 134, 42, 255),
+            EnemyKind::BossPlagueArchon => Color::from_rgba(224, 78, 255, 255),
+            _ => Color::from_rgba(255, 64, 96, 255),
+        };
+        draw_text(&boss_name, ARENA_X, 34.0, 23.0, boss_col);
         draw_rectangle(
-            ARENA_X + 230.0,
+            ARENA_X + 260.0,
             14.0,
-            450.0,
+            420.0,
             24.0,
             Color::from_rgba(38, 18, 28, 255),
         );
-        draw_rectangle(
-            ARENA_X + 230.0,
-            14.0,
-            450.0 * ratio,
-            24.0,
-            Color::from_rgba(255, 56, 86, 255),
-        );
-        draw_rectangle_lines(ARENA_X + 230.0, 14.0, 450.0, 24.0, 2.0, WHITE);
+        draw_rectangle(ARENA_X + 260.0, 14.0, 420.0 * ratio, 24.0, boss_col);
+        draw_rectangle_lines(ARENA_X + 260.0, 14.0, 420.0, 24.0, 2.0, WHITE);
         draw_text(
             format!("{}  DMG x{dmg_mult:.2}", format_mm_ss(state.elapsed)),
             ARENA_X + 700.0,
             33.0,
-            21.0,
+            20.0,
             Color::from_rgba(255, 212, 59, 255),
         );
     } else {
@@ -1796,6 +1824,38 @@ fn draw_gameplay_scene(
         }
     }
 
+    // 0b. Persistent crimson blood splatters & arterial pools on the ground!
+    for decal in &state.blood_decals {
+        if !in_view(decal.pos, decal.radius + 0.5) {
+            continue;
+        }
+        let sp = world_to_px(decal.pos);
+        let r_px = decal.radius * px_per_x * 0.62;
+        let (outer, inner) = match decal.shade {
+            0 => (
+                Color::from_rgba(128, 12, 24, 215),
+                Color::from_rgba(182, 20, 38, 225),
+            ),
+            1 => (
+                Color::from_rgba(98, 8, 18, 220),
+                Color::from_rgba(154, 16, 32, 230),
+            ),
+            _ => (
+                Color::from_rgba(148, 18, 32, 210),
+                Color::from_rgba(208, 28, 48, 220),
+            ),
+        };
+        draw_circle(sp.x, sp.y, r_px, outer);
+        draw_circle(sp.x + r_px * 0.25, sp.y - r_px * 0.18, r_px * 0.52, inner);
+        draw_rectangle(
+            sp.x - r_px * 0.9,
+            sp.y + r_px * 0.3,
+            r_px * 0.4,
+            r_px * 0.35,
+            outer,
+        );
+    }
+
     // 1. Reactive Biome Environment Features inside camera view.
     for feat in &state.env_features {
         if !in_view(feat.pos, feat.radius + 1.0) {
@@ -1805,7 +1865,7 @@ fn draw_gameplay_scene(
         let r_px = feat.radius * px_per_x;
         let active = feat.state != EnvFeatureState::Dormant;
         let fill = if active {
-            rgb_to_mq(feat.color, 130)
+            rgb_to_mq(feat.color, 145)
         } else {
             match feat.kind {
                 EnvFeatureKind::WaterPool => Color::from_rgba(24, 46, 78, 175),
@@ -1850,18 +1910,55 @@ fn draw_gameplay_scene(
         }
     }
 
-    // 2. Particles in view.
+    // 1b. Ground Fire Patches (base scorch under darkness).
+    for fire in &state.fire_patches {
+        if !in_view(fire.pos, fire.radius + 1.0) {
+            continue;
+        }
+        let sp = world_to_px(fire.pos);
+        let fade = (fire.lifetime / fire.max_lifetime.max(0.1)).clamp(0.2, 1.0);
+        let r_px = fire.radius * px_per_x * (0.85 + 0.15 * fade);
+        let col = if fire.hurts_player {
+            Color::from_rgba(186, 36, 22, (165.0 * fade) as u8)
+        } else {
+            Color::from_rgba(220, 88, 24, (175.0 * fade) as u8)
+        };
+        draw_circle(sp.x, sp.y, r_px, col);
+    }
+
+    // 2. Non-luminous Particles (blood drops & zombie bursts) under darkness.
     let step = app.settings.particle_density.draw_step();
     for (idx, p) in state.particles.iter().enumerate() {
         if !idx.is_multiple_of(step) || !in_view(p.pos, 0.5) {
             continue;
         }
+        if matches!(
+            p.kind,
+            ParticleKind::FlameEmber
+                | ParticleKind::LightningArc
+                | ParticleKind::HealNova
+                | ParticleKind::BladeSlash
+                | ParticleKind::SporeGlow
+        ) {
+            continue;
+        }
         let sp = world_to_px(p.pos);
         let alpha = ((p.lifetime / p.max_lifetime.max(0.01)).clamp(0.0, 1.0) * 255.0) as u8;
-        draw_rectangle(sp.x - 3.0, sp.y - 3.0, 6.0, 6.0, rgb_to_mq(p.rgb, alpha));
+        let sz = if p.kind == ParticleKind::BloodDrop {
+            5.5
+        } else {
+            6.0
+        };
+        draw_rectangle(
+            sp.x - sz * 0.5,
+            sp.y - sz * 0.5,
+            sz,
+            sz,
+            rgb_to_mq(p.rgb, alpha),
+        );
     }
 
-    // 3. Rainbow Powerup Pickups in view.
+    // 3. Powerup Pickups in view.
     for pickup in &state.pickups {
         if !in_view(pickup.pos, 1.0) {
             continue;
@@ -1871,26 +1968,31 @@ fn draw_gameplay_scene(
         }
         let sp = world_to_px(pickup.pos);
         let bob = (pickup.age * 6.0).sin() * 3.0;
+        let sz = if pickup.kind.is_rare_light_relic() {
+            32.0
+        } else {
+            24.0
+        };
         draw_texture_ex(
             sprites.powerup_sprite(pickup.kind),
-            sp.x - 12.0,
-            sp.y - 12.0 + bob,
+            sp.x - sz * 0.5,
+            sp.y - sz * 0.5 + bob,
             WHITE,
             DrawTextureParams {
-                dest_size: Some(vec2(24.0, 24.0)),
+                dest_size: Some(vec2(sz, sz)),
                 ..Default::default()
             },
         );
     }
 
-    // 4. Zombies & Boss in view.
+    // 4. Zombies & Bosses in view.
     for e in &state.enemies {
-        if !in_view(e.pos, 2.0) {
+        if !in_view(e.pos, 2.2) {
             continue;
         }
         let sp = world_to_px(e.pos);
-        let size = if e.kind == EnemyKind::BossMarrowKing {
-            68.0
+        let size = if e.kind.is_boss() {
+            74.0
         } else if e.kind == EnemyKind::NecroTurret || e.kind == EnemyKind::Bloater {
             42.0
         } else {
@@ -1902,6 +2004,8 @@ fn draw_gameplay_scene(
             Color::from_rgba(140, 226, 255, 255)
         } else if e.burn_timer > 0.0 && ((state.elapsed * 12.0) as u32).is_multiple_of(2) {
             Color::from_rgba(255, 160, 84, 255)
+        } else if e.bleed_timer > 0.0 && ((state.elapsed * 10.0) as u32).is_multiple_of(2) {
+            Color::from_rgba(255, 96, 112, 255)
         } else {
             WHITE
         };
@@ -1915,7 +2019,7 @@ fn draw_gameplay_scene(
                 ..Default::default()
             },
         );
-        if e.hp < e.max_hp && e.kind != EnemyKind::BossMarrowKing {
+        if e.hp < e.max_hp && !e.kind.is_boss() {
             let ratio = (e.hp / e.max_hp).clamp(0.0, 1.0);
             draw_rectangle(
                 sp.x - 14.0,
@@ -1965,35 +2069,194 @@ fn draw_gameplay_scene(
         },
     );
 
-    // 7. Self-luminous emitters above darkness (clipped to viewport).
+    // 7. HIGHLIGHTED POST-DARKNESS GLOW & BLOOM PASS (collecting light sources is the star!).
+    let glow_on = app.settings.bullet_glow;
+
+    // 7a. Player collected-light glowing halo ring!
+    if glow_on {
+        let light_r_px = state.player.effective_light_radius() * px_per_x;
+        let pulse = 1.0 + 0.03 * (state.elapsed * 4.5).sin();
+        let lrgb = state.player.lantern_rgb;
+        draw_circle(
+            pp.x,
+            pp.y,
+            (light_r_px * 0.34 * pulse).min(96.0),
+            rgb_to_mq(lrgb, 26),
+        );
+        draw_circle(
+            pp.x,
+            pp.y,
+            (light_r_px * 0.16 * pulse).min(48.0),
+            rgb_to_mq(lrgb, 36),
+        );
+        draw_circle_lines(
+            pp.x,
+            pp.y,
+            (light_r_px * 0.92).min(ARENA_PX_W * 0.55),
+            1.4,
+            rgb_to_mq(lrgb, 44),
+        );
+    }
+
+    // 7b. Active lit biome features glow vividly out of the dark!
+    if glow_on {
+        for feat in &state.env_features {
+            if feat.state == EnvFeatureState::Dormant || !in_view(feat.pos, feat.radius + 1.5) {
+                continue;
+            }
+            let sp = world_to_px(feat.pos);
+            let pulse = 1.0 + 0.12 * (state.elapsed * 7.0 + feat.pos.x).sin();
+            let r = feat.radius * px_per_x * pulse;
+            draw_circle(sp.x, sp.y, r * 1.15, rgb_to_mq(feat.color, 34));
+            draw_circle(sp.x, sp.y, r * 0.62, rgb_to_mq(feat.color, 58));
+            draw_circle(sp.x, sp.y, r * 0.22, Color::from_rgba(255, 250, 224, 150));
+        }
+    }
+
+    // 7c. Roaring Ground Fire Patches blaze brightly above the darkness!
+    for fire in &state.fire_patches {
+        if !in_view(fire.pos, fire.radius + 1.5) {
+            continue;
+        }
+        let sp = world_to_px(fire.pos);
+        let fade = (fire.lifetime / fire.max_lifetime.max(0.1)).clamp(0.2, 1.0);
+        let flick = (state.elapsed * 16.0 + fire.pos.x * 3.0).sin() * 3.5;
+        let r_px = fire.radius * px_per_x * (0.85 + 0.15 * fade);
+        if glow_on {
+            draw_circle(
+                sp.x,
+                sp.y,
+                r_px * 1.45 + flick,
+                Color::from_rgba(255, 118, 28, (54.0 * fade) as u8),
+            );
+            draw_circle(
+                sp.x,
+                sp.y,
+                r_px * 0.95 + flick * 0.6,
+                Color::from_rgba(255, 176, 44, (86.0 * fade) as u8),
+            );
+        }
+        // Dancing pixel flame tongues!
+        for k in 0..3 {
+            let ang = (k as f32) * 2.1 + state.elapsed * 4.0 + fire.pos.y;
+            let ox = ang.cos() * r_px * 0.36;
+            let oy = ang.sin() * r_px * 0.26 - 4.0;
+            let h = 8.0 + ((state.elapsed * 18.0 + k as f32).sin().abs() * 7.0);
+            draw_circle(
+                sp.x + ox,
+                sp.y + oy,
+                6.5 * fade,
+                Color::from_rgba(255, 128, 32, (215.0 * fade) as u8),
+            );
+            draw_circle(
+                sp.x + ox,
+                sp.y + oy - h * 0.28,
+                3.8 * fade,
+                Color::from_rgba(255, 232, 92, (235.0 * fade) as u8),
+            );
+            draw_circle(
+                sp.x + ox,
+                sp.y + oy - h * 0.45,
+                1.8 * fade,
+                Color::from_rgba(255, 255, 236, (220.0 * fade) as u8),
+            );
+        }
+    }
+
+    // 7d. Flickering Zombie Torches (multi-ring warm bloom!).
     for e in &state.enemies {
-        if !e.carries_torch || !in_view(e.pos, 1.5) {
+        if !e.carries_torch || !in_view(e.pos, 1.8) {
             continue;
         }
         let tp = world_to_px(e.pos + crate::domain::types::Vec2::new(0.45, -0.25));
         let spec = enemy_spec(e.kind);
-        let flick = (state.elapsed * 14.0 + e.torch_phase).sin() * 1.6;
+        let flick = (state.elapsed * 14.0 + e.torch_phase).sin() * 2.0;
         let t_rgb = if e.chill_timer > 0.0 {
             RainbowColor::Blue.rgb()
         } else {
             spec.torch_rgb
         };
+        let scale = if e.kind.is_boss() { 1.65 } else { 1.0 };
         draw_rectangle(
             tp.x - 1.5,
             tp.y + 2.0,
             3.0,
-            8.0,
-            Color::from_rgba(128, 86, 48, 220),
+            8.0 * scale,
+            Color::from_rgba(128, 86, 48, 225),
         );
-        if app.settings.bullet_glow {
-            draw_circle(tp.x, tp.y - 1.0, 11.0 + flick, rgb_to_mq(t_rgb, 65));
+        if glow_on {
+            draw_circle(
+                tp.x,
+                tp.y - 1.0,
+                (22.0 + flick * 1.4) * scale,
+                rgb_to_mq(t_rgb, 34),
+            );
+            draw_circle(
+                tp.x,
+                tp.y - 1.0,
+                (12.5 + flick) * scale,
+                rgb_to_mq(t_rgb, 78),
+            );
         }
-        draw_circle(tp.x, tp.y - 1.0, 4.2 + flick * 0.4, rgb_to_mq(t_rgb, 240));
-        draw_circle(tp.x, tp.y - 2.0, 2.0, WHITE);
+        draw_circle(
+            tp.x,
+            tp.y - 1.0,
+            (4.8 + flick * 0.4) * scale,
+            rgb_to_mq(t_rgb, 245),
+        );
+        draw_circle(tp.x, tp.y - 2.0, 2.2 * scale, WHITE);
     }
 
+    // 7e. Glowing Luminous Particles (Fire Embers, Lightning Arcs, Blade Slashes, Spores) above darkness!
+    for (idx, p) in state.particles.iter().enumerate() {
+        if !idx.is_multiple_of(step) || !in_view(p.pos, 0.8) {
+            continue;
+        }
+        if !matches!(
+            p.kind,
+            ParticleKind::FlameEmber
+                | ParticleKind::LightningArc
+                | ParticleKind::HealNova
+                | ParticleKind::BladeSlash
+                | ParticleKind::SporeGlow
+        ) {
+            continue;
+        }
+        let sp = world_to_px(p.pos);
+        let fade = (p.lifetime / p.max_lifetime.max(0.01)).clamp(0.0, 1.0);
+        let alpha = (fade * 255.0) as u8;
+        if glow_on {
+            let halo_r = if p.kind == ParticleKind::FlameEmber {
+                10.5 * fade + 3.0
+            } else {
+                8.5 * fade + 2.5
+            };
+            draw_circle(sp.x, sp.y, halo_r, rgb_to_mq(p.rgb, (fade * 74.0) as u8));
+        }
+        if p.kind == ParticleKind::BladeSlash {
+            draw_line(
+                sp.x - 7.0 * fade,
+                sp.y - 5.0 * fade,
+                sp.x + 7.0 * fade,
+                sp.y + 5.0 * fade,
+                2.5,
+                rgb_to_mq(p.rgb, alpha),
+            );
+        } else {
+            draw_rectangle(sp.x - 2.5, sp.y - 2.5, 5.0, 5.0, rgb_to_mq(p.rgb, alpha));
+            draw_rectangle(
+                sp.x - 1.0,
+                sp.y - 1.0,
+                2.0,
+                2.0,
+                Color::from_rgba(255, 255, 240, alpha),
+            );
+        }
+    }
+
+    // 7f. Powerup Pickups Glow + Dramatic Golden Beacon Pillars for Very Rare Light Relics!
     for pickup in &state.pickups {
-        if !in_view(pickup.pos, 1.0) {
+        if !in_view(pickup.pos, 1.5) {
             continue;
         }
         if pickup.lifetime < 3.5 && ((pickup.age * 10.0) as u32).is_multiple_of(2) {
@@ -2002,49 +2265,140 @@ fn draw_gameplay_scene(
         let sp = world_to_px(pickup.pos);
         let bob = (pickup.age * 6.0).sin() * 3.0;
         let rgb = pickup.kind.rgb();
-        if app.settings.bullet_glow {
-            draw_circle(sp.x, sp.y + bob, 14.0, rgb_to_mq(rgb, 55));
+        let is_relic = pickup.kind.is_rare_light_relic();
+        if glow_on {
+            if is_relic {
+                let pulse = 1.0 + 0.18 * (pickup.age * 7.0).sin();
+                // Tall radiant light beam piercing the darkness!
+                draw_rectangle(
+                    sp.x - 11.0,
+                    ay,
+                    22.0,
+                    (sp.y - ay).max(0.0),
+                    rgb_to_mq(rgb, 36),
+                );
+                draw_rectangle(
+                    sp.x - 4.0,
+                    ay,
+                    8.0,
+                    (sp.y - ay).max(0.0),
+                    rgb_to_mq(rgb, 85),
+                );
+                draw_circle(sp.x, sp.y + bob, 36.0 * pulse, rgb_to_mq(rgb, 55));
+                draw_circle(sp.x, sp.y + bob, 22.0 * pulse, rgb_to_mq(rgb, 115));
+                draw_circle_lines(sp.x, sp.y + bob, 26.0 * pulse, 2.0, WHITE);
+            } else {
+                draw_circle(sp.x, sp.y + bob, 19.0, rgb_to_mq(rgb, 42));
+                draw_circle(sp.x, sp.y + bob, 12.0, rgb_to_mq(rgb, 75));
+            }
         }
-        draw_text(
+        // Re-draw crisp pickup icon softly lit above darkness so drops are unmistakable!
+        let sz = if is_relic { 30.0 } else { 22.0 };
+        draw_texture_ex(
+            sprites.powerup_sprite(pickup.kind),
+            sp.x - sz * 0.5,
+            sp.y - sz * 0.5 + bob,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(sz, sz)),
+                ..Default::default()
+            },
+        );
+        let tag = if is_relic {
+            format!("★ {} ★", powerup_spec(pickup.kind).name.to_uppercase())
+        } else {
             format!(
                 "{} {:.1}x",
                 powerup_spec(pickup.kind).badge,
                 pickup.scarcity_mult
-            ),
-            sp.x - 24.0,
+            )
+        };
+        draw_text(
+            &tag,
+            sp.x - if is_relic { 62.0 } else { 24.0 },
             sp.y + 24.0 + bob,
-            13.0,
-            rgb_to_mq(rgb, 240),
+            if is_relic { 14.5 } else { 13.0 },
+            rgb_to_mq(rgb, 255),
         );
     }
 
+    // 7g. Player Bullets & Spinning Sawblades with Multi-Ring Glow!
     for b in &state.player_bullets {
-        if !in_view(b.pos, 0.6) {
+        if !in_view(b.pos, 0.8) {
             continue;
         }
         let sp = world_to_px(b.pos);
         let col = b
             .color
             .map_or_else(|| weapon_color(b.weapon), |c| rgb_to_mq(c.rgb(), 255));
-        if app.settings.bullet_glow {
-            draw_circle(sp.x, sp.y, 10.0, Color::new(col.r, col.g, col.b, 0.28));
+        if glow_on {
+            let outer_r = if b.is_blade { 18.0 } else { 13.5 };
+            draw_circle(sp.x, sp.y, outer_r, Color::new(col.r, col.g, col.b, 0.20));
+            draw_circle(
+                sp.x,
+                sp.y,
+                outer_r * 0.58,
+                Color::new(col.r, col.g, col.b, 0.36),
+            );
         }
-        if b.weapon == WeaponId::Sawblade {
-            draw_circle(sp.x, sp.y, 7.0, col);
-            draw_circle(sp.x, sp.y, 3.0, WHITE);
+        if b.is_blade || b.weapon == WeaponId::Sawblade {
+            let spin = state.elapsed * 16.0 + b.pos.x;
+            draw_poly(
+                sp.x,
+                sp.y,
+                6,
+                9.5,
+                spin.to_degrees(),
+                Color::from_rgba(220, 232, 245, 255),
+            );
+            draw_poly_lines(
+                sp.x,
+                sp.y,
+                6,
+                10.5,
+                spin.to_degrees(),
+                2.0,
+                Color::from_rgba(235, 36, 58, 255),
+            );
+            draw_circle(sp.x, sp.y, 3.8, Color::from_rgba(255, 64, 88, 255));
+            draw_circle(sp.x, sp.y, 1.8, WHITE);
         } else {
             draw_rectangle(sp.x - 4.0, sp.y - 4.0, 8.0, 8.0, col);
             draw_rectangle(sp.x - 1.5, sp.y - 1.5, 3.0, 3.0, WHITE);
         }
     }
 
+    // 7h. Whirling Blood Scythes (gleaming spinning crimson crescent blades!)
+    let blade_positions = state.player.blade_positions();
+    for (idx, blade_pos) in blade_positions.iter().enumerate() {
+        let sp = world_to_px(*blade_pos);
+        let spin = -(state.elapsed * 14.0 + idx as f32 * 1.4);
+        if glow_on {
+            draw_circle(sp.x, sp.y, 20.0, Color::from_rgba(240, 28, 56, 54));
+            draw_circle(sp.x, sp.y, 12.0, Color::from_rgba(255, 72, 92, 92));
+        }
+        draw_texture_ex(
+            sprites.powerup_sprite(PowerupKind::BloodScythe),
+            sp.x - 15.0,
+            sp.y - 15.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(30.0, 30.0)),
+                rotation: spin,
+                ..Default::default()
+            },
+        );
+    }
+
+    // 7i. Indigo Orbital Guard Shields.
     for orb in state.player.orbit_positions() {
         let sp = world_to_px(orb);
         let rgb = RainbowColor::Indigo.rgb();
-        if app.settings.bullet_glow {
-            draw_circle(sp.x, sp.y, 13.0, rgb_to_mq(rgb, 80));
+        if glow_on {
+            draw_circle(sp.x, sp.y, 16.0, rgb_to_mq(rgb, 56));
+            draw_circle(sp.x, sp.y, 10.0, rgb_to_mq(rgb, 105));
         }
-        draw_circle(sp.x, sp.y, 7.0, rgb_to_mq(rgb, 255));
+        draw_circle(sp.x, sp.y, 6.8, rgb_to_mq(rgb, 255));
         draw_circle(sp.x, sp.y, 3.0, WHITE);
     }
 
@@ -2061,6 +2415,7 @@ fn draw_gameplay_scene(
         );
     }
 
+    // 7j. Enemy Bullets with bright bloom so curtains pop cleanly in darkness!
     for eb in &state.enemy_bullets {
         if !in_view(eb.pos, 0.5) {
             continue;
@@ -2073,10 +2428,11 @@ fn draw_gameplay_scene(
             EnemyBulletStyle::Turret => Color::from_rgba(255, 146, 56, 255),
             EnemyBulletStyle::Boss => Color::from_rgba(255, 42, 86, 255),
         };
-        if app.settings.bullet_glow {
-            draw_circle(sp.x, sp.y, 11.0, Color::new(col.r, col.g, col.b, 0.30));
+        if glow_on {
+            draw_circle(sp.x, sp.y, 13.0, Color::new(col.r, col.g, col.b, 0.24));
+            draw_circle(sp.x, sp.y, 8.5, Color::new(col.r, col.g, col.b, 0.42));
         }
-        draw_circle(sp.x, sp.y, 6.0, col);
+        draw_circle(sp.x, sp.y, 5.8, col);
         draw_circle(sp.x, sp.y, 2.5, WHITE);
     }
 
@@ -2103,7 +2459,7 @@ fn draw_gameplay_scene(
         Color::from_rgba(6, 7, 12, 255),
     );
 
-    // Arena frame (turns crimson if near true world edge!).
+    // Arena frame.
     let border_col = if app.settings.hit_flash && state.damage_flash_timer > 0.0 {
         Color::from_rgba(255, 64, 92, 255)
     } else if state.player.focus_active {
@@ -2114,35 +2470,36 @@ fn draw_gameplay_scene(
     draw_rectangle_lines(ax, ay, ARENA_PX_W, ARENA_PX_H, 3.0, border_col);
 
     if state.wave_banner_timer > 0.0 {
-        let text = if state.wave.is_multiple_of(3) {
+        let text = if let Some(bk) = boss_for_wave(state.wave) {
             format!(
-                "WAVE {} : BOSS — {}",
+                "WAVE {} : BOSS {} — {}",
                 state.wave,
+                enemy_spec(bk).name.to_uppercase(),
                 b_spec.name.to_uppercase()
             )
         } else {
             format!("WAVE {} — {}", state.wave, b_spec.name.to_uppercase())
         };
         draw_rectangle(
-            ax + 180.0,
+            ax + 120.0,
             ay + 58.0,
-            558.0,
+            678.0,
             54.0,
-            Color::from_rgba(16, 20, 38, 230),
+            Color::from_rgba(16, 20, 38, 232),
         );
         draw_rectangle_lines(
-            ax + 180.0,
+            ax + 120.0,
             ay + 58.0,
-            558.0,
+            678.0,
             54.0,
             2.0,
             Color::from_rgba(255, 212, 59, 255),
         );
         draw_text(
             text,
-            ax + 216.0,
+            ax + 144.0,
             ay + 92.0,
-            24.0,
+            21.0,
             Color::from_rgba(255, 212, 59, 255),
         );
     }
@@ -2195,26 +2552,37 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
     draw_text(
         format!("SCORE  {}", state.summary.score),
         x,
-        ARENA_Y + 28.0,
-        23.0,
+        ARENA_Y + 26.0,
+        22.0,
         Color::from_rgba(255, 212, 59, 255),
+    );
+    let incoming_hit = enemy_damage_for_time(state.elapsed);
+    draw_text(
+        format!(
+            "TIME {} • DMG x{:.2} • HIT -{}",
+            format_mm_ss(state.elapsed),
+            time_damage_multiplier(state.elapsed),
+            incoming_hit
+        ),
+        x,
+        ARENA_Y + 48.0,
+        15.0,
+        if incoming_hit >= 4 {
+            Color::from_rgba(255, 72, 92, 255)
+        } else {
+            Color::from_rgba(255, 168, 72, 255)
+        },
     );
     draw_text(
         format!(
-            "TIME {}  •  DMG x{:.2}",
-            format_mm_ss(state.elapsed),
-            time_damage_multiplier(state.elapsed)
+            "COMBO x{} • GRAZE {} • HORDE {}",
+            state.combo,
+            state.summary.grazes,
+            state.enemies.len() + state.wave_spawns_remaining as usize
         ),
         x,
-        ARENA_Y + 52.0,
-        17.0,
-        Color::from_rgba(255, 168, 72, 255),
-    );
-    draw_text(
-        format!("COMBO x{}  •  GRAZE {}", state.combo, state.summary.grazes),
-        x,
-        ARENA_Y + 74.0,
-        16.0,
+        ARENA_Y + 69.0,
+        14.5,
         Color::from_rgba(48, 238, 255, 255),
     );
 
@@ -2222,8 +2590,8 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
     draw_text(
         "HP",
         x,
-        ARENA_Y + 104.0,
-        16.0,
+        ARENA_Y + 98.0,
+        15.0,
         Color::from_rgba(154, 166, 198, 255),
     );
     for i in 0..state.player.max_hp {
@@ -2233,20 +2601,20 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             Color::from_rgba(52, 26, 36, 255)
         };
         draw_rectangle(
-            x + 30.0 + (i as f32) * 22.0,
-            ARENA_Y + 90.0,
-            17.0,
-            15.0,
+            x + 28.0 + (i as f32) * 21.0,
+            ARENA_Y + 84.0,
+            16.0,
+            14.0,
             col,
         );
     }
     if state.player.shield > 0 {
         for i in 0..state.player.shield {
             draw_rectangle(
-                x + 200.0 + (i as f32) * 20.0,
-                ARENA_Y + 91.0,
-                15.0,
-                13.0,
+                x + 196.0 + (i as f32) * 19.0,
+                ARENA_Y + 85.0,
+                14.0,
+                12.0,
                 Color::from_rgba(88, 224, 255, 255),
             );
         }
@@ -2254,22 +2622,21 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
 
     draw_text(
         format!(
-            "LANTERN {:.1}m ({:.0}%)  •  {}",
+            "LIGHT {:.1}m • MAP +{:.0}%",
             state.player.effective_light_radius(),
-            state.player.light_intensity * 100.0,
-            weapon_spec(state.player.weapon).short_name
+            state.player.night_sight * 100.0,
         ),
         x,
-        ARENA_Y + 128.0,
-        15.5,
+        ARENA_Y + 120.0,
+        15.0,
         rgb_to_mq(state.player.lantern_rgb, 255),
     );
 
     // 8-BIT WORLD RADAR MINI-MAP (shows entire 240x160 world!)
     let map_x = x;
-    let map_y = ARENA_Y + 140.0;
+    let map_y = ARENA_Y + 130.0;
     let map_w = HUD_W - 32.0;
-    let map_h = 104.0;
+    let map_h = 94.0;
     draw_rectangle(map_x, map_y, map_w, map_h, Color::from_rgba(8, 10, 18, 255));
     draw_rectangle_lines(
         map_x,
@@ -2280,7 +2647,6 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         Color::from_rgba(64, 78, 118, 255),
     );
 
-    // Biome landmarks on radar (lit ones glow bright; dormant ones are faint dots).
     for feat in &state.env_features {
         let mx = map_x + (feat.pos.x / ARENA_WIDTH) * map_w;
         let my = map_y + (feat.pos.y / ARENA_HEIGHT) * map_h;
@@ -2296,12 +2662,11 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             );
         }
     }
-    // Zombie torch blips & Boss ping on radar.
     for e in &state.enemies {
         let ex = map_x + (e.pos.x / ARENA_WIDTH) * map_w;
         let ey = map_y + (e.pos.y / ARENA_HEIGHT) * map_h;
-        if e.kind == EnemyKind::BossMarrowKing {
-            draw_circle(ex, ey, 3.5, Color::from_rgba(255, 56, 86, 255));
+        if e.kind.is_boss() {
+            draw_circle(ex, ey, 3.8, Color::from_rgba(255, 56, 86, 255));
         } else if e.carries_torch {
             draw_rectangle(
                 ex - 1.0,
@@ -2312,41 +2677,27 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
             );
         }
     }
-    // Active camera viewport box on radar.
     let vx = map_x + (cam.x / ARENA_WIDTH) * map_w;
     let vy = map_y + (cam.y / ARENA_HEIGHT) * map_h;
     let vw = (VIEWPORT_WIDTH / ARENA_WIDTH) * map_w;
     let vh = (VIEWPORT_HEIGHT / ARENA_HEIGHT) * map_h;
     draw_rectangle_lines(vx, vy, vw, vh, 1.0, Color::from_rgba(48, 238, 255, 180));
-    // Player dot on radar.
     let px = map_x + (state.player.pos.x / ARENA_WIDTH) * map_w;
     let py = map_y + (state.player.pos.y / ARENA_HEIGHT) * map_h;
     draw_circle(px, py, 2.5, WHITE);
 
+    // Rainbow Spectrum + Blade/Fire/Light Relic Build Summary!
     draw_text(
-        format!(
-            "WORLD 240x160  POS {:.0},{:.0}",
-            state.player.pos.x, state.player.pos.y
-        ),
+        "RAINBOW SPECTRUM",
         x,
-        map_y + map_h + 16.0,
+        ARENA_Y + 244.0,
         14.0,
-        Color::from_rgba(130, 142, 174, 255),
-    );
-
-    // Rainbow Spectrum + Live Scarcity Multipliers.
-    draw_text(
-        "RAINBOW SPECTRUM & MULT",
-        x,
-        ARENA_Y + 282.0,
-        14.5,
         Color::from_rgba(164, 178, 212, 255),
     );
-
     for (idx, kind) in PowerupKind::STACKABLE.iter().enumerate() {
         let stacks = state.player.stack(*kind);
         let live_mult = state.drop_ledger.multiplier_for(*kind);
-        let y = ARENA_Y + 306.0 + (idx as f32) * 32.0;
+        let y = ARENA_Y + 266.0 + (idx as f32) * 24.0;
         let spec = powerup_spec(*kind);
         let rgb = kind.rgb();
         let active_col = if stacks > 0 {
@@ -2354,30 +2705,60 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         } else {
             rgb_to_mq(rgb, 125)
         };
-        draw_text(spec.badge, x, y, 16.0, active_col);
+        draw_text(spec.badge, x, y, 14.5, active_col);
         for pip in 0..PowerupKind::MAX_STACK {
             let pc = if pip < stacks {
                 rgb_to_mq(rgb, 255)
             } else {
                 Color::from_rgba(36, 42, 62, 255)
             };
-            draw_rectangle(x + 46.0 + f32::from(pip) * 21.0, y - 12.0, 16.0, 12.0, pc);
+            draw_rectangle(x + 42.0 + f32::from(pip) * 19.0, y - 10.0, 14.0, 10.0, pc);
         }
-        let mult_col = if live_mult >= 1.25 {
-            Color::from_rgba(255, 212, 59, 255)
-        } else if live_mult <= 0.80 {
-            Color::from_rgba(255, 110, 120, 255)
-        } else {
-            Color::from_rgba(148, 162, 196, 255)
-        };
-        draw_text(format!("{live_mult:.2}x"), x + 160.0, y, 15.5, mult_col);
+        draw_text(
+            format!("{live_mult:.2}x"),
+            x + 148.0,
+            y,
+            14.0,
+            Color::from_rgba(166, 182, 216, 255),
+        );
         draw_text(
             format!("#{}", state.drop_ledger.count(*kind)),
-            x + 218.0,
+            x + 206.0,
             y,
-            14.5,
-            Color::from_rgba(130, 142, 174, 255),
+            13.5,
+            Color::from_rgba(126, 138, 170, 255),
         );
+    }
+
+    draw_text(
+        "BLADES • FIRE • LIGHT RELICS",
+        x,
+        ARENA_Y + 440.0,
+        13.5,
+        Color::from_rgba(255, 168, 72, 255),
+    );
+    let extras = [
+        PowerupKind::BloodScythe,
+        PowerupKind::SawVolley,
+        PowerupKind::HellfireNapalm,
+        PowerupKind::EmberNova,
+        PowerupKind::SolarCrown,
+        PowerupKind::Dawnbreaker,
+    ];
+    for (idx, kind) in extras.iter().enumerate() {
+        let stacks = state.player.stack(*kind);
+        let col_i = idx % 2;
+        let row_i = idx / 2;
+        let ex = x + (col_i as f32) * 134.0;
+        let ey = ARENA_Y + 462.0 + (row_i as f32) * 24.0;
+        let spec = powerup_spec(*kind);
+        let rgb = kind.rgb();
+        let c = if stacks > 0 {
+            rgb_to_mq(rgb, 255)
+        } else {
+            Color::from_rgba(88, 96, 122, 255)
+        };
+        draw_text(format!("{} LV.{}", spec.badge, stacks), ex, ey, 14.5, c);
     }
 
     draw_text(
@@ -2388,14 +2769,14 @@ fn draw_hud_panel(state: &GameState, cam: crate::domain::types::Vec2) {
         ),
         x,
         ARENA_Y + ARENA_PX_H - 36.0,
-        16.0,
+        15.0,
         Color::from_rgba(176, 188, 220, 255),
     );
     draw_text(
-        "[F5] Save Slot 1  •  [M] Sheet",
+        "[F5] Save  •  [M] Sheet  •  [P] Pause",
         x,
         ARENA_Y + ARENA_PX_H - 14.0,
-        14.5,
+        14.0,
         Color::from_rgba(214, 86, 255, 255),
     );
 }
@@ -2406,84 +2787,133 @@ fn draw_pause_box(app: &GuiApp, state: &GameState) {
         0.0,
         VIRTUAL_W,
         VIRTUAL_H,
-        Color::from_rgba(6, 8, 14, 185),
+        Color::from_rgba(6, 8, 14, 195),
     );
-    draw_rectangle(
-        360.0,
-        148.0,
-        560.0,
-        404.0,
-        Color::from_rgba(16, 19, 30, 255),
-    );
+    draw_rectangle(330.0, 82.0, 620.0, 566.0, Color::from_rgba(16, 19, 30, 255));
     draw_rectangle_lines(
-        360.0,
-        148.0,
-        560.0,
-        404.0,
+        330.0,
+        82.0,
+        620.0,
+        566.0,
         3.0,
         Color::from_rgba(255, 212, 59, 255),
     );
     draw_text(
         "PAUSED",
-        572.0,
-        200.0,
+        566.0,
+        132.0,
         40.0,
         Color::from_rgba(255, 212, 59, 255),
     );
     draw_text(
         format!(
-            "SEED: {}  •  TIME {}  •  DMG x{:.2}",
+            "WAVE {}  •  SEED {}  •  TIME {}  •  DMG x{:.2}",
+            state.wave,
             state.seed,
             format_mm_ss(state.elapsed),
             time_damage_multiplier(state.elapsed)
         ),
-        412.0,
-        236.0,
-        19.0,
+        368.0,
+        164.0,
+        17.5,
         Color::from_rgba(48, 238, 255, 255),
     );
 
-    draw_text("[P / Esc]   Resume Run", 420.0, 286.0, 22.0, WHITE);
-    draw_text(
-        "[1 / 2 / 3] Save Run to Slot 1, 2, or 3",
-        420.0,
-        326.0,
-        22.0,
-        Color::from_rgba(72, 232, 142, 255),
-    );
-    draw_text(
-        "[M]         Master Drop Sheet",
-        420.0,
-        366.0,
-        22.0,
-        Color::from_rgba(214, 86, 255, 255),
-    );
-    draw_text(
-        "[Q]         Abandon to Title",
-        420.0,
-        406.0,
-        22.0,
-        Color::from_rgba(255, 76, 102, 255),
-    );
+    let actions: [(&str, &str, Color); 5] = [
+        (
+            "RESUME RUN",
+            "[P / Esc]",
+            Color::from_rgba(72, 232, 142, 255),
+        ),
+        (
+            "SETTINGS (AUDIO & GRAPHICS)",
+            "[S]",
+            Color::from_rgba(48, 238, 255, 255),
+        ),
+        (
+            "MASTER DROP SHEET",
+            "[M]",
+            Color::from_rgba(214, 86, 255, 255),
+        ),
+        (
+            "QUIT TO TITLE MENU",
+            "[T]",
+            Color::from_rgba(255, 178, 72, 255),
+        ),
+        (
+            "QUIT GAME TO DESKTOP",
+            "[Q]",
+            Color::from_rgba(255, 68, 96, 255),
+        ),
+    ];
 
-    // Clickable Save Slot 1/2/3 quick buttons.
+    for (idx, (label, key_hint, col)) in actions.iter().enumerate() {
+        let rect = Rect::new(376.0, 188.0 + (idx as f32) * 56.0, 528.0, 46.0);
+        let sel = app.pause_cursor == idx;
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if sel {
+                Color::from_rgba(38, 48, 84, 255)
+            } else {
+                Color::from_rgba(22, 26, 42, 255)
+            },
+        );
+        draw_rectangle_lines(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            2.0,
+            if sel {
+                *col
+            } else {
+                Color::from_rgba(58, 68, 104, 255)
+            },
+        );
+        let prefix = if sel { "▶ " } else { "  " };
+        draw_text(
+            format!("{prefix}{label}"),
+            rect.x + 16.0,
+            rect.y + 30.0,
+            21.0,
+            if sel { *col } else { WHITE },
+        );
+        draw_text(
+            key_hint,
+            rect.x + rect.w - 102.0,
+            rect.y + 29.0,
+            17.0,
+            Color::from_rgba(154, 166, 198, 255),
+        );
+    }
+
+    draw_text(
+        "SAVE MID-RUN PROGRESS [1 / 2 / 3]:",
+        376.0,
+        496.0,
+        16.5,
+        Color::from_rgba(154, 166, 198, 255),
+    );
     for s in 1..=SAVE_SLOT_COUNT {
-        let bx = 408.0 + ((s - 1) as f32) * 158.0;
-        let by = 436.0;
-        draw_rectangle(bx, by, 146.0, 44.0, Color::from_rgba(32, 62, 52, 255));
+        let bx = 376.0 + ((s - 1) as f32) * 180.0;
+        let by = 510.0;
+        draw_rectangle(bx, by, 168.0, 44.0, Color::from_rgba(28, 58, 48, 255));
         draw_rectangle_lines(
             bx,
             by,
-            146.0,
+            168.0,
             44.0,
             2.0,
             Color::from_rgba(72, 232, 142, 255),
         );
         draw_text(
             format!("SAVE SLOT {s}"),
-            bx + 18.0,
+            bx + 26.0,
             by + 28.0,
-            18.0,
+            18.5,
             Color::from_rgba(72, 232, 142, 255),
         );
     }
@@ -2491,20 +2921,58 @@ fn draw_pause_box(app: &GuiApp, state: &GameState) {
     if let Some(ref status) = app.pause_status {
         draw_text(
             status,
-            408.0,
-            518.0,
-            19.0,
+            376.0,
+            586.0,
+            18.0,
             Color::from_rgba(255, 212, 59, 255),
+        );
+    } else {
+        draw_text(
+            "Tip: Adjust volume, glow, or scanlines live in Settings!",
+            376.0,
+            586.0,
+            16.5,
+            Color::from_rgba(136, 148, 182, 255),
         );
     }
 }
 
 fn update_pause_overlay(app: &mut GuiApp, sounds: &SoundBank, vm: Vec2, clicked: bool) {
-    if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P) {
+    let menu_count = 5usize;
+    if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+        app.pause_cursor = (app.pause_cursor + menu_count - 1) % menu_count;
         sounds.play_ui_blip(&app.settings);
-        app.screen = GuiScreen::Playing;
-        return;
     }
+    if is_key_pressed(KeyCode::Down) {
+        app.pause_cursor = (app.pause_cursor + 1) % menu_count;
+        sounds.play_ui_blip(&app.settings);
+    }
+
+    let mut trigger: Option<usize> = None;
+    for idx in 0..menu_count {
+        let rect = Rect::new(376.0, 188.0 + (idx as f32) * 56.0, 528.0, 46.0);
+        if rect.contains(vm) {
+            app.pause_cursor = idx;
+            if clicked {
+                trigger = Some(idx);
+            }
+        }
+    }
+
+    if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P) {
+        trigger = Some(0);
+    } else if is_key_pressed(KeyCode::S) {
+        trigger = Some(1);
+    } else if is_key_pressed(KeyCode::M) {
+        trigger = Some(2);
+    } else if is_key_pressed(KeyCode::T) {
+        trigger = Some(3);
+    } else if is_key_pressed(KeyCode::Q) {
+        trigger = Some(4);
+    } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+        trigger = Some(app.pause_cursor);
+    }
+
     if is_key_pressed(KeyCode::Key1) || is_key_pressed(KeyCode::F5) {
         sounds.play_ui_blip(&app.settings);
         app.save_current_run(1);
@@ -2514,25 +2982,536 @@ fn update_pause_overlay(app: &mut GuiApp, sounds: &SoundBank, vm: Vec2, clicked:
     } else if is_key_pressed(KeyCode::Key3) {
         sounds.play_ui_blip(&app.settings);
         app.save_current_run(3);
-    } else if is_key_pressed(KeyCode::M) {
-        sounds.play_ui_blip(&app.settings);
-        app.return_screen = GuiScreen::Paused;
-        app.screen = GuiScreen::DropSheet;
-    } else if is_key_pressed(KeyCode::Q) {
-        sounds.play_ui_blip(&app.settings);
-        app.finalize_run();
-        app.screen = GuiScreen::Title;
     }
 
     if clicked {
         for s in 1..=SAVE_SLOT_COUNT {
-            let bx = 408.0 + ((s - 1) as f32) * 158.0;
-            let rect = Rect::new(bx, 436.0, 146.0, 44.0);
+            let bx = 376.0 + ((s - 1) as f32) * 180.0;
+            let rect = Rect::new(bx, 510.0, 168.0, 44.0);
             if rect.contains(vm) {
                 sounds.play_ui_blip(&app.settings);
                 app.save_current_run(s);
             }
         }
+    }
+
+    if let Some(choice) = trigger {
+        sounds.play_ui_blip(&app.settings);
+        match choice {
+            0 => app.screen = GuiScreen::Playing,
+            1 => {
+                app.settings_cursor = 0;
+                app.screen = GuiScreen::PauseSettings;
+            }
+            2 => {
+                app.return_screen = GuiScreen::Paused;
+                app.screen = GuiScreen::DropSheet;
+            }
+            3 => {
+                app.finalize_run();
+                app.screen = GuiScreen::Title;
+            }
+            _ => {
+                app.finalize_run();
+                app.should_quit = true;
+            }
+        }
+    }
+}
+
+/// Live In-Game Settings Overlay accessible directly from the Pause Screen!
+fn update_and_draw_pause_settings(
+    app: &mut GuiApp,
+    sounds: &mut SoundBank,
+    vm: Vec2,
+    clicked: bool,
+) {
+    draw_rectangle(
+        0.0,
+        0.0,
+        VIRTUAL_W,
+        VIRTUAL_H,
+        Color::from_rgba(6, 8, 14, 210),
+    );
+    draw_rectangle(240.0, 62.0, 800.0, 596.0, Color::from_rgba(16, 19, 30, 255));
+    draw_rectangle_lines(
+        240.0,
+        62.0,
+        800.0,
+        596.0,
+        3.0,
+        Color::from_rgba(48, 238, 255, 255),
+    );
+    draw_text(
+        "SETTINGS — AUDIO & GRAPHICS (LIVE)",
+        278.0,
+        108.0,
+        30.0,
+        Color::from_rgba(48, 238, 255, 255),
+    );
+    draw_text(
+        "Arrow Keys / Click to Adjust  •  Saved Automatically  •  Esc Back",
+        278.0,
+        134.0,
+        16.5,
+        Color::from_rgba(154, 166, 198, 255),
+    );
+
+    let row_count = 11usize;
+    if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+        app.settings_cursor = (app.settings_cursor + row_count - 1) % row_count;
+        sounds.play_ui_blip(&app.settings);
+    }
+    if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+        app.settings_cursor = (app.settings_cursor + 1) % row_count;
+        sounds.play_ui_blip(&app.settings);
+    }
+    if is_key_pressed(KeyCode::Escape) {
+        let _ = app.settings.save(&app.cfg.settings_path);
+        sounds.play_ui_blip(&app.settings);
+        app.screen = GuiScreen::Paused;
+        return;
+    }
+
+    let left = is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A);
+    let right = is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D);
+    let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
+
+    let rows: [(&str, String); 11] = [
+        (
+            "MASTER VOLUME",
+            format!("<  {}%  >", app.settings.master_volume),
+        ),
+        ("SFX VOLUME", format!("<  {}%  >", app.settings.sfx_volume)),
+        (
+            "MUSIC VOLUME",
+            format!("<  {}%  >", app.settings.music_volume),
+        ),
+        (
+            "MUTE AUDIO",
+            if app.settings.muted {
+                "<  MUTED  >".to_string()
+            } else {
+                "<  ACTIVE  >".to_string()
+            },
+        ),
+        (
+            "LIGHT & EFFECT GLOW",
+            if app.settings.bullet_glow {
+                "<  ON (HIGHLIGHT)  >".to_string()
+            } else {
+                "<  OFF  >".to_string()
+            },
+        ),
+        (
+            "CRT SCANLINES",
+            if app.settings.crt_scanlines {
+                "<  ON  >".to_string()
+            } else {
+                "<  OFF  >".to_string()
+            },
+        ),
+        (
+            "SCREEN SHAKE",
+            if app.settings.screen_shake {
+                "<  ON  >".to_string()
+            } else {
+                "<  OFF  >".to_string()
+            },
+        ),
+        (
+            "HIT FLASH",
+            if app.settings.hit_flash {
+                "<  ON  >".to_string()
+            } else {
+                "<  OFF  >".to_string()
+            },
+        ),
+        (
+            "PARTICLE DENSITY",
+            format!("<  {}  >", app.settings.particle_density.label()),
+        ),
+        (
+            "DISPLAY / RESOLUTION",
+            "REOPEN LAUNCHER WINDOW (EXITS RUN)".to_string(),
+        ),
+        ("← BACK TO PAUSE", "[Esc / Enter]".to_string()),
+    ];
+
+    let mut changed = false;
+    let mut delta_for: Option<(usize, i32)> = None;
+
+    for (idx, (label, val)) in rows.iter().enumerate() {
+        let rect = Rect::new(274.0, 152.0 + (idx as f32) * 44.0, 732.0, 38.0);
+        let hovered = rect.contains(vm);
+        if hovered {
+            app.settings_cursor = idx;
+            if clicked {
+                if idx <= 2 {
+                    // Click left/right half of value bar to decrease/increase volume.
+                    let dir = if vm.x < rect.x + rect.w * 0.72 { -1 } else { 1 };
+                    delta_for = Some((idx, dir));
+                } else {
+                    delta_for = Some((idx, 1));
+                }
+            }
+        }
+        let sel = app.settings_cursor == idx;
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if sel {
+                Color::from_rgba(36, 48, 84, 255)
+            } else {
+                Color::from_rgba(22, 26, 42, 255)
+            },
+        );
+        draw_rectangle_lines(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            1.5,
+            if sel {
+                Color::from_rgba(48, 238, 255, 255)
+            } else {
+                Color::from_rgba(52, 62, 96, 255)
+            },
+        );
+        draw_text(
+            label,
+            rect.x + 16.0,
+            rect.y + 25.0,
+            18.5,
+            if sel {
+                Color::from_rgba(255, 212, 59, 255)
+            } else {
+                WHITE
+            },
+        );
+        draw_text(
+            val,
+            rect.x + 360.0,
+            rect.y + 25.0,
+            18.5,
+            if idx == 9 {
+                Color::from_rgba(255, 168, 72, 255)
+            } else if idx == 10 {
+                Color::from_rgba(72, 232, 142, 255)
+            } else {
+                Color::from_rgba(48, 238, 255, 255)
+            },
+        );
+    }
+
+    if left {
+        delta_for = Some((app.settings_cursor, -1));
+    } else if right || enter {
+        delta_for = Some((app.settings_cursor, 1));
+    }
+
+    if let Some((idx, dir)) = delta_for {
+        match idx {
+            0 => {
+                app.settings.master_volume =
+                    (i32::from(app.settings.master_volume) + dir * 10).clamp(0, 100) as u8;
+                changed = true;
+            }
+            1 => {
+                app.settings.sfx_volume =
+                    (i32::from(app.settings.sfx_volume) + dir * 10).clamp(0, 100) as u8;
+                changed = true;
+            }
+            2 => {
+                app.settings.music_volume =
+                    (i32::from(app.settings.music_volume) + dir * 10).clamp(0, 100) as u8;
+                changed = true;
+            }
+            3 => {
+                app.settings.muted = !app.settings.muted;
+                changed = true;
+            }
+            4 => {
+                app.settings.bullet_glow = !app.settings.bullet_glow;
+                changed = true;
+            }
+            5 => {
+                app.settings.crt_scanlines = !app.settings.crt_scanlines;
+                changed = true;
+            }
+            6 => {
+                app.settings.screen_shake = !app.settings.screen_shake;
+                changed = true;
+            }
+            7 => {
+                app.settings.hit_flash = !app.settings.hit_flash;
+                changed = true;
+            }
+            8 => {
+                let all = ParticleDensity::ALL;
+                let cur = all
+                    .iter()
+                    .position(|&p| p == app.settings.particle_density)
+                    .unwrap_or(1);
+                let next = ((cur as isize + dir as isize).rem_euclid(all.len() as isize)) as usize;
+                app.settings.particle_density = all[next];
+                changed = true;
+            }
+            9 => {
+                let _ = app.settings.save(&app.cfg.settings_path);
+                app.finalize_run();
+                app.reopen_launcher = true;
+                return;
+            }
+            _ => {
+                let _ = app.settings.save(&app.cfg.settings_path);
+                sounds.play_ui_blip(&app.settings);
+                app.screen = GuiScreen::Paused;
+                return;
+            }
+        }
+    }
+
+    if changed {
+        let _ = app.settings.save(&app.cfg.settings_path);
+        sounds.sync_music(&app.settings);
+        sounds.play_ui_blip(&app.settings);
+    }
+}
+
+/// Illustrated 3-Card Randomly Generated Powerup Draft Overlay!
+fn update_and_draw_card_draft(
+    app: &mut GuiApp,
+    sprites: &SpriteAtlas,
+    sounds: &SoundBank,
+    vm: Vec2,
+    clicked: bool,
+) {
+    let Some(cards) = app.game.as_ref().and_then(|g| g.pending_cards.clone()) else {
+        app.screen = GuiScreen::Playing;
+        return;
+    };
+
+    draw_rectangle(
+        0.0,
+        0.0,
+        VIRTUAL_W,
+        VIRTUAL_H,
+        Color::from_rgba(4, 6, 12, 206),
+    );
+    draw_text(
+        "CHOOSE A POWERUP CARD",
+        VIRTUAL_W * 0.5 - 240.0,
+        74.0,
+        42.0,
+        Color::from_rgba(255, 224, 78, 255),
+    );
+    draw_text(
+        "Press [1 / 2 / 3], Arrow Keys + Enter, or Click a Card to Claim Its Power & Light",
+        VIRTUAL_W * 0.5 - 356.0,
+        106.0,
+        18.5,
+        Color::from_rgba(176, 192, 224, 255),
+    );
+
+    if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
+        app.card_cursor = (app.card_cursor + 2) % 3;
+        sounds.play_ui_blip(&app.settings);
+    }
+    if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
+        app.card_cursor = (app.card_cursor + 1) % 3;
+        sounds.play_ui_blip(&app.settings);
+    }
+
+    let mut chosen_idx: Option<usize> = None;
+    let ready = app.card_lockout <= 0.0;
+
+    for (idx, card) in cards.iter().enumerate() {
+        let card_w = 356.0;
+        let card_h = 466.0;
+        let cx = 74.0 + (idx as f32) * 388.0;
+        let hover_rect = Rect::new(cx, 134.0, card_w, card_h);
+        let hovered = hover_rect.contains(vm);
+        if hovered {
+            app.card_cursor = idx;
+            if clicked && ready {
+                chosen_idx = Some(idx);
+            }
+        }
+        let sel = app.card_cursor == idx;
+        let lift = if sel { -12.0 } else { 0.0 };
+        let cy = 142.0 + lift;
+
+        let rgb = card.kind.rgb();
+        let frame_rgb = card.rarity.frame_rgb();
+        let pulse = 0.85 + 0.15 * (app.anim_time * 5.0 + idx as f32).sin();
+
+        // Highlighted luminous glow aura behind rare/selected cards!
+        if sel
+            || matches!(
+                card.rarity,
+                PowerupRarity::VeryRare | PowerupRarity::MythicLight
+            )
+        {
+            draw_rectangle(
+                cx - 10.0,
+                cy - 10.0,
+                card_w + 20.0,
+                card_h + 20.0,
+                rgb_to_mq(frame_rgb, (56.0 * pulse) as u8),
+            );
+            draw_rectangle(
+                cx - 4.0,
+                cy - 4.0,
+                card_w + 8.0,
+                card_h + 8.0,
+                rgb_to_mq(rgb, (88.0 * pulse) as u8),
+            );
+        }
+
+        // Card body & gilded double border.
+        draw_rectangle(
+            cx,
+            cy,
+            card_w,
+            card_h,
+            if sel {
+                Color::from_rgba(24, 29, 48, 255)
+            } else {
+                Color::from_rgba(14, 17, 28, 255)
+            },
+        );
+        draw_rectangle_lines(cx, cy, card_w, card_h, 3.0, rgb_to_mq(frame_rgb, 255));
+        draw_rectangle_lines(
+            cx + 6.0,
+            cy + 6.0,
+            card_w - 12.0,
+            card_h - 12.0,
+            1.5,
+            rgb_to_mq(rgb, 180),
+        );
+
+        // Top rarity banner + key badge.
+        draw_rectangle(
+            cx + 10.0,
+            cy + 10.0,
+            card_w - 20.0,
+            32.0,
+            rgb_to_mq(rgb, 48),
+        );
+        draw_text(
+            format!("[{}]  {}", idx + 1, card.rarity.label()),
+            cx + 22.0,
+            cy + 32.0,
+            18.0,
+            rgb_to_mq(frame_rgb, 255),
+        );
+
+        // Big 8-bit Illustrated Graphic Portrait Box with radiant glow!
+        let art_x = cx + 28.0;
+        let art_y = cy + 54.0;
+        let art_w = card_w - 56.0;
+        let art_h = 152.0;
+        draw_rectangle(art_x, art_y, art_w, art_h, Color::from_rgba(8, 10, 18, 255));
+        draw_rectangle_lines(art_x, art_y, art_w, art_h, 2.0, rgb_to_mq(rgb, 210));
+        let art_cx = art_x + art_w * 0.5;
+        let art_cy = art_y + art_h * 0.5;
+        draw_circle(art_cx, art_cy, 62.0 * pulse, rgb_to_mq(rgb, 44));
+        draw_circle(art_cx, art_cy, 38.0 * pulse, rgb_to_mq(rgb, 84));
+        draw_texture_ex(
+            sprites.powerup_sprite(card.kind),
+            art_cx - 48.0,
+            art_cy - 48.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(96.0, 96.0)),
+                ..Default::default()
+            },
+        );
+
+        // Procedurally Generated Card Title!
+        draw_text_wrapped(
+            &card.title,
+            cx + 22.0,
+            cy + 236.0,
+            card_w - 44.0,
+            21.5,
+            rgb_to_mq(rgb, 255),
+        );
+
+        // Power Effect section.
+        draw_text(
+            "POWER:",
+            cx + 22.0,
+            cy + 292.0,
+            15.0,
+            Color::from_rgba(255, 212, 59, 255),
+        );
+        draw_text_wrapped(
+            &card.power_line,
+            cx + 22.0,
+            cy + 312.0,
+            card_w - 44.0,
+            16.5,
+            WHITE,
+        );
+
+        // Light Effect section.
+        draw_text(
+            "LIGHT SOURCE:",
+            cx + 22.0,
+            cy + 368.0,
+            15.0,
+            Color::from_rgba(118, 242, 255, 255),
+        );
+        draw_text_wrapped(
+            &card.light_line,
+            cx + 22.0,
+            cy + 388.0,
+            card_w - 44.0,
+            16.0,
+            Color::from_rgba(176, 232, 224, 255),
+        );
+
+        // Bottom Scarcity / Level Pill.
+        draw_rectangle(
+            cx + 16.0,
+            cy + card_h - 44.0,
+            card_w - 32.0,
+            30.0,
+            rgb_to_mq(frame_rgb, 42),
+        );
+        draw_text(
+            &card.bonus_tag,
+            cx + 26.0,
+            cy + card_h - 23.0,
+            15.5,
+            rgb_to_mq(frame_rgb, 255),
+        );
+    }
+
+    if ready {
+        if is_key_pressed(KeyCode::Key1) {
+            chosen_idx = Some(0);
+        } else if is_key_pressed(KeyCode::Key2) {
+            chosen_idx = Some(1);
+        } else if is_key_pressed(KeyCode::Key3) {
+            chosen_idx = Some(2);
+        } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+            chosen_idx = Some(app.card_cursor);
+        }
+    }
+
+    if let Some(pick) = chosen_idx {
+        if let Some(ref mut game) = app.game {
+            let _ = choose_powerup_card(game, pick);
+            app.profile.drop_ledger = game.drop_ledger;
+            let _ = app.profile.save(&app.cfg.save_path);
+        }
+        sounds.play_sfx(sounds.challenge.as_ref(), &app.settings, 0.85);
+        app.screen = GuiScreen::Playing;
     }
 }
 

@@ -1,7 +1,7 @@
 //! Static balance tables for classes, weapons, rainbow powerups, zombie affinities, biomes, and challenges.
 
 use crate::domain::types::{
-    BiomeKind, ChallengeId, ClassId, EnemyKind, PowerupKind, RainbowColor, WeaponId,
+    BiomeKind, ChallengeId, ClassId, EnemyKind, PowerupKind, PowerupRarity, RainbowColor, WeaponId,
 };
 
 /// Expansive scrolling world dimensions in world units (~48x larger than a single screen).
@@ -17,42 +17,109 @@ pub const FIXED_DT: f32 = 1.0 / 30.0;
 
 /// Starting player light ring radius (small, softly lit circle in near-pitch darkness).
 pub const BASE_PLAYER_LIGHT_RADIUS: f32 = 4.3;
-pub const MAX_PLAYER_LIGHT_RADIUS: f32 = 14.5;
+/// Expanded cap so Very Rare Solar Crown relics can dramatically enlarge the player's light circle.
+pub const MAX_PLAYER_LIGHT_RADIUS: f32 = 22.0;
 
-/// Player & environment outgoing damage multiplier that scales smoothly with elapsed run time.
-///
-/// Starts at `1.00x` at `t = 0s` and increases by `+0.40x` every 60 seconds survived.
+/// Player & environment outgoing damage multiplier that scales steadily at first,
+/// then accelerates rapidly past 3:00.
 #[must_use]
 pub fn time_damage_multiplier(elapsed_secs: f32) -> f32 {
     if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
         return 1.0;
     }
-    1.0 + (elapsed_secs / 60.0) * 0.40
+    if elapsed_secs <= 180.0 {
+        1.0 + (elapsed_secs / 60.0) * 0.40
+    } else {
+        let extra_mins = (elapsed_secs - 180.0) / 60.0;
+        (2.20 * 1.50_f32.powf(extra_mins)).min(100.0)
+    }
 }
 
-/// Incoming zombie damage per hit that escalates over run time (1 -> 2 at 2:30 -> 3 at 5:00 -> 4 at 7:30+).
+/// Incoming zombie damage per hit:
+/// - `0:00–2:00`: forgiving `1 HP` (very easy start)
+/// - `2:00–4:00`: steady ramp (`2 HP` at 2:00, `3 HP` at 3:00)
+/// - `4:00+`: rapid exponential escalation (`4 HP` -> `6` -> `9` -> `14+ HP`)
 #[must_use]
 pub fn enemy_damage_for_time(elapsed_secs: f32) -> i32 {
-    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+    if !elapsed_secs.is_finite() || elapsed_secs < 120.0 {
         return 1;
     }
-    1 + ((elapsed_secs / 150.0).floor() as i32).min(3)
+    if elapsed_secs < 180.0 {
+        return 2;
+    }
+    if elapsed_secs < 240.0 {
+        return 3;
+    }
+    let extra_mins = (elapsed_secs - 240.0) / 60.0;
+    ((4.0 * 1.52_f32.powf(extra_mins)).round() as i32).clamp(4, 99)
 }
 
-/// Zombie HP time-scaling multiplier (+25% per minute elapsed) to match escalating player power.
+/// Zombie HP time-scaling multiplier: gentle (+25%/min) for 3 minutes, then rapid exponential growth.
 #[must_use]
 pub fn enemy_hp_time_multiplier(elapsed_secs: f32) -> f32 {
     if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
         return 1.0;
     }
-    1.0 + (elapsed_secs / 60.0) * 0.25
+    if elapsed_secs <= 180.0 {
+        1.0 + (elapsed_secs / 60.0) * 0.25
+    } else {
+        let extra_mins = (elapsed_secs - 180.0) / 60.0;
+        (1.75 * 1.40_f32.powf(extra_mins)).min(120.0)
+    }
+}
+
+/// Exponential horde spawn count per wave: lots of weak zombies early (`22` on Wave 1),
+/// then exponentially denser hordes (`1.32x` per wave, capped cleanly for smooth frame times).
+#[must_use]
+pub fn wave_spawn_count(wave: u32, overdrive: bool) -> u32 {
+    let w = wave.max(1);
+    let base = match w {
+        1 => 22,
+        2 => 30,
+        _ => ((18.0 * 1.32_f32.powi((w - 1).min(12) as i32)).round() as u32).min(260),
+    };
+    if overdrive {
+        ((base as f32) * 1.25).round() as u32
+    } else {
+        base
+    }
+}
+
+/// Wave HP multiplier: very easy on Wave 1 (`0.68x`) & Wave 2 (`0.88x`), then exponential (`1.24x`/wave).
+#[must_use]
+pub fn wave_hp_multiplier(wave: u32) -> f32 {
+    match wave {
+        0 | 1 => 0.68,
+        2 => 0.88,
+        w => 1.24_f32.powi((w - 2).min(14) as i32),
+    }
+}
+
+/// Progressive boss introduction: none on Waves 1–2, Marrow King on Wave 3,
+/// Cinder Butcher on Wave 5, Crimson Archon on Wave 7, then cycling bosses every wave from Wave 8+.
+#[must_use]
+pub const fn boss_for_wave(wave: u32) -> Option<EnemyKind> {
+    match wave {
+        0..=2 | 4 | 6 => None,
+        3 => Some(EnemyKind::BossMarrowKing),
+        5 => Some(EnemyKind::BossPyreJuggernaut),
+        7 => Some(EnemyKind::BossPlagueArchon),
+        w => match (w - 8) % 3 {
+            0 => Some(EnemyKind::BossMarrowKing),
+            1 => Some(EnemyKind::BossPyreJuggernaut),
+            _ => Some(EnemyKind::BossPlagueArchon),
+        },
+    }
 }
 
 /// Maximum entity caps to guarantee bounded memory and deterministic frame times.
-pub const MAX_PLAYER_BULLETS: usize = 240;
-pub const MAX_ENEMY_BULLETS: usize = 360;
-pub const MAX_PARTICLES: usize = 160;
+pub const MAX_PLAYER_BULLETS: usize = 260;
+pub const MAX_ENEMY_BULLETS: usize = 420;
+pub const MAX_PARTICLES: usize = 320;
 pub const MAX_PICKUPS: usize = 64;
+pub const MAX_BLOOD_DECALS: usize = 260;
+pub const MAX_FIRE_PATCHES: usize = 48;
+pub const MAX_ACTIVE_ENEMIES: usize = 95;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ClassSpec {
@@ -92,6 +159,7 @@ pub struct WeaponSpec {
 #[derive(Debug, Clone, Copy)]
 pub struct PowerupSpec {
     pub kind: PowerupKind,
+    pub rarity: PowerupRarity,
     pub badge: &'static str,
     pub color_label: &'static str,
     pub name: &'static str,
@@ -292,10 +360,11 @@ pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
     match kind {
         PowerupKind::CrimsonPower => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "RED",
             color_label: "RED",
             name: "Crimson Fury",
-            power_summary: "More Power: +28% bullet damage & burn",
+            power_summary: "+28% bullet damage, arterial blood spray & burn",
             light_summary: "Warm crimson flare on hits (+0.6m light)",
             zombie_summary: "+45% vs Bloaters (halves death ring), 0.85x vs Turrets",
             env_summary: "Ignites Tar Pits & Braziers into blazing light pools",
@@ -303,61 +372,67 @@ pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
         },
         PowerupKind::SolarSplit => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "ORG",
             color_label: "ORANGE",
             name: "Solar Split",
-            power_summary: "Wider Power: +1 Split Shot projectile fan",
-            light_summary: "Wider Light: +1.6m player lantern ring",
+            power_summary: "+1 Split Shot projectile fan & wide spread",
+            light_summary: "Wider Light: +1.6m player lantern circle",
             zombie_summary: "+35% vs Shamblers + knockback",
             env_summary: "Lights Ancient Braziers & warms Flooded mist",
             drop_weight: 16,
         },
         PowerupKind::ArcHaste => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "YLW",
             color_label: "YELLOW",
             name: "Arc Overdrive",
-            power_summary: "Faster Power: +22% fire rate + chain arcs",
-            light_summary: "More Light: +22% lantern brightness & beam",
+            power_summary: "+22% fire rate + crackling chain lightning arcs",
+            light_summary: "More Light: +22% lantern glow & beam",
             zombie_summary: "+40% vs Necro-Turrets & stuns turret volley",
             env_summary: "Electrifies Water Pools into shockwave flashes",
             drop_weight: 16,
         },
         PowerupKind::VenomPierce => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "GRN",
             color_label: "GREEN",
             name: "Venom Pierce",
-            power_summary: "Piercing Power: bullets pierce +1 zombie",
+            power_summary: "Shots pierce +1 zombie through thick swarms",
             light_summary: "Luminous Spore trails light up corridors",
             zombie_summary: "+40% vs Screamers; 0.80x vs Acid Spitters",
             env_summary: "Blooms Moss Pillars & Spores into glowing slow-zones",
-            drop_weight: 15,
+            drop_weight: 14,
         },
         PowerupKind::GlacialBounce => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "BLU",
             color_label: "BLUE",
             name: "Glacial Wave",
-            power_summary: "Ricochet + Cryo Chill slows hordes",
+            power_summary: "+1 Ricochet bounce + Cryo Chill slows hordes",
             light_summary: "Wider Cool Light: +1.2m sapphire lantern",
-            zombie_summary: "+35% vs Acid Spitters; chills death bullets",
+            zombie_summary: "+35% vs Acid Spitters & Cinder Butcher",
             env_summary: "Freezes Water & cools Tar into reflective glowing ice",
-            drop_weight: 15,
+            drop_weight: 14,
         },
         PowerupKind::AstralOrbit => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "IND",
             color_label: "INDIGO",
             name: "Astral Orbit",
-            power_summary: "Orbital Shields slice zombies & block bullets",
+            power_summary: "Glowing Orbital Guards block bullets & cleave",
             light_summary: "Night-Sight Halo reveals dim outer shadows",
-            zombie_summary: "+45% vs Boss Marrow King & Screamers",
+            zombie_summary: "+45% vs Bosses & Screamers",
             env_summary: "Supercharges Prism Obelisks to refract wide beams",
-            drop_weight: 14,
+            drop_weight: 13,
         },
         PowerupKind::VoidSiphon => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "VLT",
             color_label: "VIOLET",
             name: "Void Siphon",
@@ -365,10 +440,11 @@ pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
             light_summary: "Kills & grazes surge lantern light brightly",
             zombie_summary: "+35% vs Shamblers & Bloaters (2x vamp charge)",
             env_summary: "Awakens Grave Runes into glowing UV loot magnets",
-            drop_weight: 13,
+            drop_weight: 12,
         },
         PowerupKind::PrismMedkit => PowerupSpec {
             kind,
+            rarity: PowerupRarity::Common,
             badge: "WHT",
             color_label: "PRISM",
             name: "Prismatic Medkit",
@@ -376,7 +452,79 @@ pub const fn powerup_spec(kind: PowerupKind) -> PowerupSpec {
             light_summary: "Full-spectrum flash illuminates entire arena briefly",
             zombie_summary: "Briefly staggers nearby zombies",
             env_summary: "Pulses all nearby Crystal Prisms & Braziers",
+            drop_weight: 9,
+        },
+        PowerupKind::BloodScythe => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Uncommon,
+            badge: "BLD",
+            color_label: "BLOOD",
+            name: "Blood Scythes",
+            power_summary: "Spinning crimson scythes cleave swarms & inflict Bleed",
+            light_summary: "Glowing scarlet blade arcs carve through the dark",
+            zombie_summary: "Massive gore spray & arterial bleed vs all zombies",
+            env_summary: "Blood-slicks ground and ignites Crimson Runes",
             drop_weight: 10,
+        },
+        PowerupKind::SawVolley => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Uncommon,
+            badge: "SAW",
+            color_label: "BLADE",
+            name: "Razor Saw Volley",
+            power_summary: "Launches spinning ricocheting sawblade bursts every 2.2s",
+            light_summary: "Hot orange sparks & gleaming blade trails (+0.7m light)",
+            zombie_summary: "Slices lines of zombies in fountains of blood",
+            env_summary: "Shreds Braziers & Prisms to scatter sparks",
+            drop_weight: 10,
+        },
+        PowerupKind::HellfireNapalm => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Uncommon,
+            badge: "FIR",
+            color_label: "FIRE",
+            name: "Hellfire Napalm",
+            power_summary: "Ignites roaring fire pools on ground that melt hordes",
+            light_summary: "Blazing fire patches cast bright flickering light pools",
+            zombie_summary: "Severe burn DoT; melts Shamblers & Bloaters rapidly",
+            env_summary: "Turns Tar Pits & Braziers into massive infernos",
+            drop_weight: 10,
+        },
+        PowerupKind::EmberNova => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::Uncommon,
+            badge: "NVA",
+            color_label: "INFERNO",
+            name: "Inferno Nova",
+            power_summary: "Periodic fiery shockwaves blast blazing embers 360 deg",
+            light_summary: "Radiant firebursts (+1.0m lantern & bright fire glow)",
+            zombie_summary: "Torches surrounding packs & leaves burning trails",
+            env_summary: "Ignites every Brazier & Tar Pit inside the nova",
+            drop_weight: 10,
+        },
+        PowerupKind::SolarCrown => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::VeryRare,
+            badge: "SUN",
+            color_label: "SOLAR",
+            name: "Solar Crown",
+            power_summary: "+15% all damage + blazing golden aura around player",
+            light_summary: "VERY RARE: Massively expands light circle (+3.2m & +30% glow!)",
+            zombie_summary: "Scorches nearby darkness & reveals distant stalkers",
+            env_summary: "Supercharges all nearby landmarks with solar radiance",
+            drop_weight: 3,
+        },
+        PowerupKind::Dawnbreaker => PowerupSpec {
+            kind,
+            rarity: PowerupRarity::MythicLight,
+            badge: "DWN",
+            color_label: "DAWN",
+            name: "Dawnbreaker",
+            power_summary: "+1 Shield & +20% all damage with radiant dawn pulse",
+            light_summary: "MYTHIC RARE: Permanently brightens ENTIRE map & +2.0m light!",
+            zombie_summary: "Banishes shadows across the entire 240x160 world",
+            env_summary: "Awakens all landmarks in view with dazzling white-gold light",
+            drop_weight: 2,
         },
     }
 }
@@ -388,15 +536,19 @@ pub const fn zombie_color_affinity(color: RainbowColor, enemy: EnemyKind) -> f32
     match (color, enemy) {
         (RainbowColor::Red, EnemyKind::Bloater) => 1.45,
         (RainbowColor::Red, EnemyKind::NecroTurret) => 0.85,
+        (RainbowColor::Red, EnemyKind::BossPyreJuggernaut) => 0.85,
         (RainbowColor::Orange, EnemyKind::Shambler) => 1.35,
         (RainbowColor::Orange, EnemyKind::BossMarrowKing) => 0.90,
         (RainbowColor::Yellow, EnemyKind::NecroTurret) => 1.40,
         (RainbowColor::Yellow, EnemyKind::Bloater) => 0.90,
+        (RainbowColor::Yellow, EnemyKind::BossPlagueArchon) => 1.30,
         (RainbowColor::Green, EnemyKind::Screamer) => 1.40,
         (RainbowColor::Green, EnemyKind::Spitter) => 0.80,
         (RainbowColor::Blue, EnemyKind::Spitter) => 1.35,
+        (RainbowColor::Blue, EnemyKind::BossPyreJuggernaut) => 1.45,
         (RainbowColor::Blue, EnemyKind::Shambler) => 0.92,
         (RainbowColor::Indigo, EnemyKind::BossMarrowKing) => 1.45,
+        (RainbowColor::Indigo, EnemyKind::BossPlagueArchon) => 1.40,
         (RainbowColor::Indigo, EnemyKind::Screamer) => 1.25,
         (RainbowColor::Violet, EnemyKind::Shambler) => 1.35,
         (RainbowColor::Violet, EnemyKind::Bloater) => 1.30,
@@ -410,11 +562,11 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
         EnemyKind::Shambler => EnemySpec {
             kind,
             name: "Shambler",
-            base_hp: 26.0,
-            speed: 4.3,
+            base_hp: 24.0,
+            speed: 4.1,
             radius: 0.68,
             score: 25,
-            drop_chance: 0.26,
+            drop_chance: 0.22,
             fire_cooldown: 999.0,
             torch_radius: 3.1,
             torch_rgb: [255, 148, 52],
@@ -426,7 +578,7 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             speed: 3.4,
             radius: 0.68,
             score: 45,
-            drop_chance: 0.34,
+            drop_chance: 0.30,
             fire_cooldown: 2.3,
             torch_radius: 3.3,
             torch_rgb: [192, 245, 76],
@@ -435,10 +587,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             kind,
             name: "Bloater",
             base_hp: 62.0,
-            speed: 2.5,
+            speed: 2.6,
             radius: 0.85,
             score: 65,
-            drop_chance: 0.45,
+            drop_chance: 0.40,
             fire_cooldown: 999.0,
             torch_radius: 3.7,
             torch_rgb: [224, 118, 255],
@@ -447,10 +599,10 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             kind,
             name: "Screamer",
             base_hp: 46.0,
-            speed: 4.0,
+            speed: 4.2,
             radius: 0.68,
             score: 75,
-            drop_chance: 0.44,
+            drop_chance: 0.38,
             fire_cooldown: 1.15,
             torch_radius: 3.4,
             torch_rgb: [255, 92, 186],
@@ -459,25 +611,49 @@ pub const fn enemy_spec(kind: EnemyKind) -> EnemySpec {
             kind,
             name: "Necro-Turret",
             base_hp: 135.0,
-            speed: 1.5,
+            speed: 1.6,
             radius: 0.95,
             score: 180,
-            drop_chance: 1.0,
-            fire_cooldown: 1.35,
+            drop_chance: 0.90,
+            fire_cooldown: 1.30,
             torch_radius: 4.4,
             torch_rgb: [255, 118, 64],
         },
         EnemyKind::BossMarrowKing => EnemySpec {
             kind,
             name: "The Marrow King",
-            base_hp: 540.0,
-            speed: 2.4,
+            base_hp: 580.0,
+            speed: 2.5,
             radius: 1.45,
             score: 1200,
             drop_chance: 1.0,
-            fire_cooldown: 0.95,
-            torch_radius: 6.2,
+            fire_cooldown: 0.92,
+            torch_radius: 6.4,
             torch_rgb: [255, 58, 92],
+        },
+        EnemyKind::BossPyreJuggernaut => EnemySpec {
+            kind,
+            name: "The Cinder Butcher",
+            base_hp: 980.0,
+            speed: 3.6,
+            radius: 1.65,
+            score: 2200,
+            drop_chance: 1.0,
+            fire_cooldown: 0.82,
+            torch_radius: 8.5,
+            torch_rgb: [255, 124, 34],
+        },
+        EnemyKind::BossPlagueArchon => EnemySpec {
+            kind,
+            name: "The Crimson Archon",
+            base_hp: 1450.0,
+            speed: 3.1,
+            radius: 1.55,
+            score: 3600,
+            drop_chance: 1.0,
+            fire_cooldown: 0.68,
+            torch_radius: 8.0,
+            torch_rgb: [228, 72, 255],
         },
     }
 }

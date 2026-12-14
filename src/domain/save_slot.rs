@@ -327,11 +327,11 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
             "player_hp" => player_hp = parse_num::<i32>(key, val)?.max(1),
             "player_max_hp" => player_max_hp = parse_num::<i32>(key, val)?.max(1),
             "player_shield" => player_shield = parse_num::<i32>(key, val)?.clamp(0, 3),
-            "player_light_radius" => player_light_radius = parse_finite(key, val)?.clamp(2.0, 16.5),
+            "player_light_radius" => player_light_radius = parse_finite(key, val)?.clamp(2.0, 24.5),
             "player_light_intensity" => {
-                player_light_intensity = parse_finite(key, val)?.clamp(0.4, 2.0);
+                player_light_intensity = parse_finite(key, val)?.clamp(0.4, 2.5);
             }
-            "player_night_sight" => player_night_sight = parse_finite(key, val)?.clamp(0.0, 0.35),
+            "player_night_sight" => player_night_sight = parse_finite(key, val)?.clamp(0.0, 0.65),
             "player_light_surge" => player_light_surge = parse_finite(key, val)?.max(0.0),
             "player_lantern" => {
                 let parts: Vec<&str> = val.split(',').collect();
@@ -429,6 +429,7 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
                             pattern_angle: 0.0,
                             hit_flash: 0.0,
                             burn_timer: 0.0,
+                            bleed_timer: 0.0,
                             chill_timer: 0.0,
                             strafe_dir,
                             orbit_hit_cooldown: 0.0,
@@ -477,6 +478,9 @@ pub fn parse_run(input: &str) -> Result<GameState, RunSaveError> {
         fire_cooldown: player_fire_cooldown,
         focus_active: false,
         orbit_angle: player_orbit_angle,
+        blade_angle: 0.0,
+        saw_volley_timer: 1.5,
+        ember_nova_timer: 2.2,
         vamp_kill_counter: player_vamp_counter,
         powerups: player_powerups,
         power_weights: player_weights,
@@ -571,6 +575,8 @@ fn enemy_kind_key(kind: EnemyKind) -> &'static str {
         EnemyKind::Screamer => "screamer",
         EnemyKind::NecroTurret => "turret",
         EnemyKind::BossMarrowKing => "boss",
+        EnemyKind::BossPyreJuggernaut => "boss_pyre",
+        EnemyKind::BossPlagueArchon => "boss_archon",
     }
 }
 
@@ -582,6 +588,8 @@ fn enemy_kind_from_key(key: &str) -> Option<EnemyKind> {
         "screamer" => Some(EnemyKind::Screamer),
         "turret" => Some(EnemyKind::NecroTurret),
         "boss" => Some(EnemyKind::BossMarrowKing),
+        "boss_pyre" => Some(EnemyKind::BossPyreJuggernaut),
+        "boss_archon" => Some(EnemyKind::BossPlagueArchon),
         _ => None,
     }
 }

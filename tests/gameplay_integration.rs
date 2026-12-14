@@ -908,11 +908,19 @@ fn damage_scales_monotonically_with_elapsed_time_for_player_and_zombies() {
     assert!(enemy_hp_time_multiplier(180.0) > enemy_hp_time_multiplier(0.0));
 
     assert_eq!(enemy_damage_for_time(0.0), 1);
-    assert_eq!(enemy_damage_for_time(149.0), 1);
-    assert_eq!(enemy_damage_for_time(150.0), 2);
-    assert_eq!(enemy_damage_for_time(300.0), 3);
-    assert_eq!(enemy_damage_for_time(450.0), 4);
-    assert_eq!(enemy_damage_for_time(9999.0), 4);
+    assert_eq!(enemy_damage_for_time(119.0), 1);
+    assert_eq!(enemy_damage_for_time(120.0), 2);
+    assert_eq!(enemy_damage_for_time(180.0), 3);
+    assert_eq!(enemy_damage_for_time(240.0), 4);
+    // Past 4:00 damage escalates rapidly!
+    assert!(enemy_damage_for_time(300.0) >= 6);
+    assert!(enemy_damage_for_time(360.0) >= 9);
+    assert!(enemy_damage_for_time(420.0) > enemy_damage_for_time(360.0));
+    assert!(
+        time_damage_multiplier(300.0) - time_damage_multiplier(240.0)
+            > time_damage_multiplier(120.0) - time_damage_multiplier(60.0),
+        "player damage should accelerate faster in late game"
+    );
 
     // Player bullet damage at t=180s is strictly higher than at t=0s.
     let mut early = GameState::new(Loadout::default_for_class(ClassId::Ranger), 777, 0);
@@ -942,10 +950,10 @@ fn damage_scales_monotonically_with_elapsed_time_for_player_and_zombies() {
         "zombie HP should also scale over time"
     );
 
-    // Incoming zombie bullet deals 2 HP at t=160s (instead of 1 HP at t=0s).
+    // Incoming zombie bullet deals 2 HP at t=130s (instead of 1 HP at t=0s).
     let mut hurt = GameState::new(Loadout::default_for_class(ClassId::Breacher), 12, 0);
     hurt.wave_spawns_remaining = 0;
-    hurt.elapsed = 160.0;
+    hurt.elapsed = 130.0;
     hurt.player.hp = 6;
     hurt.enemy_bullets.push(EnemyBullet {
         pos: hurt.player.pos,
@@ -956,7 +964,7 @@ fn damage_scales_monotonically_with_elapsed_time_for_player_and_zombies() {
         grazed: false,
     });
     engine::step(&mut hurt, FIXED_DT, MoveInput::default());
-    assert_eq!(hurt.player.hp, 4, "hit at 2:40 should deal 2 HP damage");
+    assert_eq!(hurt.player.hp, 4, "hit at 2:10 should deal 2 HP damage");
 }
 
 #[test]
@@ -1099,4 +1107,176 @@ fn virtual_camera_is_right_side_up_and_aligns_with_mouse_viewport() {
         assert!((rendered_right_px - (off_x + 1280.0 * scale)).abs() < 1e-3);
         assert!((rendered_bottom_px - (off_y + 720.0 * scale)).abs() < 1e-3);
     }
+}
+
+#[test]
+fn powerup_cards_generate_three_unique_illustrated_cards_and_draft_applies_chosen_power() {
+    use splits::domain::engine::choose_powerup_card;
+
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 321, 0);
+    state.wave_spawns_remaining = 0;
+    state.card_draft_enabled = true;
+
+    let pos = state.player.pos;
+    spawn_pickup(&mut state, pos, PowerupKind::BloodScythe);
+    engine::step(&mut state, FIXED_DT, MoveInput::default());
+
+    let cards = state.pending_cards.clone();
+    assert!(
+        cards.is_some(),
+        "pickup in card-draft mode should open 3 cards"
+    );
+    if let Some(c) = cards {
+        assert_eq!(c[0].kind, PowerupKind::BloodScythe);
+        assert_ne!(c[0].kind, c[1].kind);
+        assert_ne!(c[1].kind, c[2].kind);
+        assert_ne!(c[0].kind, c[2].kind);
+        for card in &c {
+            assert!(!card.title.is_empty());
+            assert!(!card.power_line.is_empty());
+            assert!(!card.light_line.is_empty());
+        }
+    }
+
+    // Simulation pauses cleanly while cards are open.
+    let t_before = state.elapsed;
+    engine::step(&mut state, FIXED_DT, MoveInput::default());
+    assert_eq!(state.elapsed, t_before);
+
+    // Choosing card 0 equips BloodScythe and resumes simulation.
+    let picked = choose_powerup_card(&mut state, 0);
+    assert!(picked.is_some());
+    assert!(state.pending_cards.is_none());
+    assert_eq!(state.player.stack(PowerupKind::BloodScythe), 1);
+    assert!(state.player.blade_count() >= 2);
+}
+
+#[test]
+fn rare_light_relics_expand_circle_and_brighten_entire_map_and_block_starter_cheats() {
+    use splits::domain::config::powerup_spec;
+    use splits::domain::types::PowerupRarity;
+
+    assert_eq!(
+        powerup_spec(PowerupKind::SolarCrown).rarity,
+        PowerupRarity::VeryRare
+    );
+    assert_eq!(
+        powerup_spec(PowerupKind::Dawnbreaker).rarity,
+        PowerupRarity::MythicLight
+    );
+    assert!(powerup_spec(PowerupKind::SolarCrown).drop_weight <= 3);
+    assert!(powerup_spec(PowerupKind::Dawnbreaker).drop_weight <= 2);
+
+    // Very rare light relics cannot be smuggled into starter loadout slots!
+    let mut profile = Profile::default();
+    profile.complete(ChallengeId::Hoarder);
+    let mut cheat = Loadout::default_for_class(ClassId::Ranger);
+    cheat.starter_powerups = vec![PowerupKind::Dawnbreaker];
+    assert_eq!(
+        profile.validate_loadout(&cheat),
+        Err(LoadoutError::InvalidStarterPowerup(
+            PowerupKind::Dawnbreaker
+        ))
+    );
+
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 909, 0);
+    let r0 = state.player.light_radius;
+    let ns0 = state.player.night_sight;
+    let (far_dark_before, _) =
+        light_at(&state, &collect_light_sources(&state), Vec2::new(2.0, 2.0));
+
+    apply_powerup(&mut state, PowerupKind::SolarCrown);
+    assert!(
+        state.player.light_radius >= r0 + 3.0,
+        "SolarCrown should massively expand the player's light circle"
+    );
+
+    apply_powerup(&mut state, PowerupKind::Dawnbreaker);
+    assert!(
+        state.player.night_sight >= ns0 + 0.13,
+        "Dawnbreaker should permanently brighten the entire map"
+    );
+    let (far_dark_after, _) = light_at(&state, &collect_light_sources(&state), Vec2::new(2.0, 2.0));
+    assert!(
+        far_dark_after > far_dark_before + 0.12,
+        "distant corner of 240x160 map should be visibly brighter after Dawnbreaker"
+    );
+}
+
+#[test]
+fn blood_blades_and_fire_pools_slice_burn_and_emit_dynamic_light() {
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 505, 0);
+    state.wave_spawns_remaining = 0;
+    apply_powerup(&mut state, PowerupKind::BloodScythe);
+    apply_powerup(&mut state, PowerupKind::SawVolley);
+    apply_powerup(&mut state, PowerupKind::HellfireNapalm);
+    apply_powerup(&mut state, PowerupKind::EmberNova);
+
+    // Trigger SawVolley & EmberNova immediately and place a zombie right in blade sweep.
+    state.player.saw_volley_timer = 0.01;
+    state.player.ember_nova_timer = 0.01;
+    let blade_pos = state.player.blade_positions()[0];
+    spawn_enemy(&mut state, EnemyKind::Bloater, Some(blade_pos));
+
+    for _ in 0..8 {
+        engine::step(&mut state, FIXED_DT, MoveInput::default());
+    }
+
+    assert!(
+        !state.blood_decals.is_empty(),
+        "blades should leave crimson blood decals on the floor"
+    );
+    assert!(
+        state.player_bullets.iter().any(|b| b.is_blade),
+        "SawVolley should launch spinning blade projectiles"
+    );
+    assert!(
+        !state.fire_patches.is_empty(),
+        "EmberNova / HellfireNapalm should ignite roaring ground fire patches"
+    );
+    // Fire patches and spinning blades emit dynamic light!
+    let lights = collect_light_sources(&state);
+    assert!(lights.len() >= 4);
+}
+
+#[test]
+fn exponential_waves_easy_start_and_three_progressive_boss_types() {
+    use splits::domain::config::{boss_for_wave, wave_hp_multiplier, wave_spawn_count};
+
+    // Wave 1 starts very easy with lots of weak zombies (0.68x HP, 22 Shamblers, no boss).
+    assert!(wave_spawn_count(1, false) >= 20);
+    assert!(wave_hp_multiplier(1) < 0.75);
+    assert_eq!(boss_for_wave(1), None);
+    assert_eq!(boss_for_wave(2), None);
+
+    // Progressive boss introduction across Waves 3, 5, 7.
+    assert_eq!(boss_for_wave(3), Some(EnemyKind::BossMarrowKing));
+    assert_eq!(boss_for_wave(5), Some(EnemyKind::BossPyreJuggernaut));
+    assert_eq!(boss_for_wave(7), Some(EnemyKind::BossPlagueArchon));
+    assert!(boss_for_wave(8).is_some());
+
+    // Exponential escalation of wave spawn counts and HP!
+    assert!(wave_spawn_count(6, false) > wave_spawn_count(3, false) * 2);
+    assert!(wave_hp_multiplier(7) > wave_hp_multiplier(3) * 2.0);
+
+    // Verify all 3 bosses spawn and fight cleanly without panics!
+    let mut state = GameState::new(Loadout::default_for_class(ClassId::Ranger), 808, 0);
+    state.wave_spawns_remaining = 0;
+    let p = state.player.pos;
+    spawn_enemy(
+        &mut state,
+        EnemyKind::BossPyreJuggernaut,
+        Some(p + Vec2::new(6.0, 0.0)),
+    );
+    spawn_enemy(
+        &mut state,
+        EnemyKind::BossPlagueArchon,
+        Some(p + Vec2::new(-6.0, 0.0)),
+    );
+    for e in &mut state.enemies {
+        e.fire_timer = 0.01;
+    }
+    engine::step(&mut state, FIXED_DT, MoveInput::default());
+    assert!(!state.enemy_bullets.is_empty());
+    assert!(state.active_boss().is_some());
 }

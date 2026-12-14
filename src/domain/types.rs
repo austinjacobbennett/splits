@@ -350,7 +350,39 @@ impl WeaponId {
     }
 }
 
-/// Rainbow spectrum powerups dropped by killed zombies (7 ROYGBIV colors + Prismatic Medkit).
+/// Powerup rarity tier controlling drop frequency and card frame presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PowerupRarity {
+    Common,
+    Uncommon,
+    VeryRare,
+    MythicLight,
+}
+
+impl PowerupRarity {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Common => "COMMON",
+            Self::Uncommon => "UNCOMMON",
+            Self::VeryRare => "VERY RARE",
+            Self::MythicLight => "MYTHIC LIGHT",
+        }
+    }
+
+    #[must_use]
+    pub const fn frame_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Common => [118, 168, 224],
+            Self::Uncommon => [255, 118, 72],
+            Self::VeryRare => [255, 212, 59],
+            Self::MythicLight => [255, 248, 190],
+        }
+    }
+}
+
+/// Powerups dropped by killed zombies: 7 ROYGBIV Rainbow powers, Prismatic Medkit,
+/// Blades & Blood powers, Fire & Inferno powers, and Very Rare Light Relics.
 /// Every drop is tracked on the Master Drop Sheet with inverse-frequency scarcity scaling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PowerupKind {
@@ -370,12 +402,24 @@ pub enum PowerupKind {
     VoidSiphon,
     /// PRISMATIC WHITE: Instant +1 HP (or Shield) + Full-Spectrum Light Flash.
     PrismMedkit,
+    /// BLADE/BLOOD: Whirling Blood Scythes orbit at wide reach, cleaving hordes & causing heavy bleed.
+    BloodScythe,
+    /// BLADE/BLOOD: Razor Saw Volley fires spinning ricocheting sawblades that spray fountains of blood.
+    SawVolley,
+    /// FIRE: Hellfire Napalm leaves blazing ground fire pools that roast zombies & light the dark.
+    HellfireNapalm,
+    /// FIRE: Inferno Nova erupts periodic flaming rings of embers & firebolts illuminating the screen.
+    EmberNova,
+    /// VERY RARE LIGHT RELIC: Solar Crown permanently expands the player's light circle dramatically.
+    SolarCrown,
+    /// MYTHIC RARE LIGHT RELIC: Dawnbreaker permanently brightens the entire map's ambient darkness.
+    Dawnbreaker,
 }
 
 impl PowerupKind {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 14;
 
-    /// The 7 stackable rainbow spectrum powerups (ROYGBIV).
+    /// The 7 core rainbow spectrum powerups (ROYGBIV).
     pub const STACKABLE: [Self; 7] = [
         Self::CrimsonPower,
         Self::SolarSplit,
@@ -386,7 +430,22 @@ impl PowerupKind {
         Self::VoidSiphon,
     ];
 
-    pub const ALL: [Self; 8] = [
+    /// All powerups eligible for starter loadout slots (excludes medkit & very rare light relics).
+    pub const STARTER_ELIGIBLE: [Self; 11] = [
+        Self::CrimsonPower,
+        Self::SolarSplit,
+        Self::ArcHaste,
+        Self::VenomPierce,
+        Self::GlacialBounce,
+        Self::AstralOrbit,
+        Self::VoidSiphon,
+        Self::BloodScythe,
+        Self::SawVolley,
+        Self::HellfireNapalm,
+        Self::EmberNova,
+    ];
+
+    pub const ALL: [Self; 14] = [
         Self::CrimsonPower,
         Self::SolarSplit,
         Self::ArcHaste,
@@ -395,6 +454,12 @@ impl PowerupKind {
         Self::AstralOrbit,
         Self::VoidSiphon,
         Self::PrismMedkit,
+        Self::BloodScythe,
+        Self::SawVolley,
+        Self::HellfireNapalm,
+        Self::EmberNova,
+        Self::SolarCrown,
+        Self::Dawnbreaker,
     ];
 
     pub const MAX_STACK: u8 = 5;
@@ -410,28 +475,65 @@ impl PowerupKind {
             Self::AstralOrbit => 5,
             Self::VoidSiphon => 6,
             Self::PrismMedkit => 7,
+            Self::BloodScythe => 8,
+            Self::SawVolley => 9,
+            Self::HellfireNapalm => 10,
+            Self::EmberNova => 11,
+            Self::SolarCrown => 12,
+            Self::Dawnbreaker => 13,
         }
+    }
+
+    #[must_use]
+    pub const fn is_rare_light_relic(self) -> bool {
+        matches!(self, Self::SolarCrown | Self::Dawnbreaker)
+    }
+
+    #[must_use]
+    pub const fn is_blade(self) -> bool {
+        matches!(self, Self::BloodScythe | Self::SawVolley)
+    }
+
+    #[must_use]
+    pub const fn is_fire(self) -> bool {
+        matches!(self, Self::HellfireNapalm | Self::EmberNova)
+    }
+
+    #[must_use]
+    pub const fn is_starter_eligible(self) -> bool {
+        !matches!(
+            self,
+            Self::PrismMedkit | Self::SolarCrown | Self::Dawnbreaker
+        )
     }
 
     #[must_use]
     pub const fn rainbow_color(self) -> Option<RainbowColor> {
         match self {
-            Self::CrimsonPower => Some(RainbowColor::Red),
-            Self::SolarSplit => Some(RainbowColor::Orange),
-            Self::ArcHaste => Some(RainbowColor::Yellow),
+            Self::CrimsonPower | Self::BloodScythe => Some(RainbowColor::Red),
+            Self::SolarSplit | Self::SawVolley | Self::HellfireNapalm => Some(RainbowColor::Orange),
+            Self::ArcHaste | Self::EmberNova | Self::SolarCrown => Some(RainbowColor::Yellow),
             Self::VenomPierce => Some(RainbowColor::Green),
             Self::GlacialBounce => Some(RainbowColor::Blue),
             Self::AstralOrbit => Some(RainbowColor::Indigo),
             Self::VoidSiphon => Some(RainbowColor::Violet),
-            Self::PrismMedkit => None,
+            Self::PrismMedkit | Self::Dawnbreaker => None,
         }
     }
 
     #[must_use]
     pub const fn rgb(self) -> [u8; 3] {
-        match self.rainbow_color() {
-            Some(c) => c.rgb(),
-            None => [245, 250, 255],
+        match self {
+            Self::BloodScythe => [225, 28, 56],
+            Self::SawVolley => [255, 118, 56],
+            Self::HellfireNapalm => [255, 96, 28],
+            Self::EmberNova => [255, 206, 48],
+            Self::SolarCrown => [255, 234, 96],
+            Self::Dawnbreaker => [255, 250, 214],
+            _ => match self.rainbow_color() {
+                Some(c) => c.rgb(),
+                None => [245, 250, 255],
+            },
         }
     }
 
@@ -446,6 +548,12 @@ impl PowerupKind {
             Self::AstralOrbit => "indigo",
             Self::VoidSiphon => "violet",
             Self::PrismMedkit => "prism",
+            Self::BloodScythe => "blood_scythe",
+            Self::SawVolley => "saw_volley",
+            Self::HellfireNapalm => "hellfire",
+            Self::EmberNova => "ember_nova",
+            Self::SolarCrown => "solar_crown",
+            Self::Dawnbreaker => "dawnbreaker",
         }
     }
 
@@ -460,12 +568,19 @@ impl PowerupKind {
             "indigo" | "orbit" => Some(Self::AstralOrbit),
             "violet" | "vamp" => Some(Self::VoidSiphon),
             "prism" | "heal" => Some(Self::PrismMedkit),
+            "blood_scythe" => Some(Self::BloodScythe),
+            "saw_volley" => Some(Self::SawVolley),
+            "hellfire" => Some(Self::HellfireNapalm),
+            "ember_nova" => Some(Self::EmberNova),
+            "solar_crown" => Some(Self::SolarCrown),
+            "dawnbreaker" => Some(Self::Dawnbreaker),
             _ => None,
         }
     }
 }
 
 /// Zombie archetypes with distinct movement, torchlight, color affinities, and bullet patterns.
+/// Includes 3 progressive Boss types introduced across escalating waves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnemyKind {
     Shambler,
@@ -473,7 +588,22 @@ pub enum EnemyKind {
     Bloater,
     Screamer,
     NecroTurret,
+    /// Wave 3+ Boss: Bone-spiral bullet-hell monarch & shambler summoner.
     BossMarrowKing,
+    /// Wave 5+ Boss: Blazing giant wielding a flame cleaver that charges & leaves fire trails.
+    BossPyreJuggernaut,
+    /// Wave 7+ Boss: Late-game bullet-hell archon firing counter-rotating prismatic curtains.
+    BossPlagueArchon,
+}
+
+impl EnemyKind {
+    #[must_use]
+    pub const fn is_boss(self) -> bool {
+        matches!(
+            self,
+            Self::BossMarrowKing | Self::BossPyreJuggernaut | Self::BossPlagueArchon
+        )
+    }
 }
 
 /// Persistent challenges whose completion unlocks more starting flexibility.

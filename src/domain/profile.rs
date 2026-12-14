@@ -249,7 +249,7 @@ impl Profile {
         }
 
         for &kind in &loadout.starter_powerups {
-            if kind == PowerupKind::PrismMedkit {
+            if !kind.is_starter_eligible() {
                 return Err(LoadoutError::InvalidStarterPowerup(kind));
             }
         }

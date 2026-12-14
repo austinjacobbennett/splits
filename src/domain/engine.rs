@@ -5,15 +5,18 @@ use std::f32::consts::{PI, TAU};
 
 use crate::domain::config::{
     biome_spec, challenge_spec, class_spec, enemy_damage_for_time, enemy_hp_time_multiplier,
-    enemy_spec, powerup_spec, time_damage_multiplier, weapon_spec, zombie_color_affinity,
-    ARENA_HEIGHT, ARENA_WIDTH, MAX_ENEMY_BULLETS, MAX_PARTICLES, MAX_PICKUPS, MAX_PLAYER_BULLETS,
+    enemy_spec, powerup_spec, time_damage_multiplier, wave_hp_multiplier, weapon_spec,
+    zombie_color_affinity, ARENA_HEIGHT, ARENA_WIDTH, MAX_ACTIVE_ENEMIES, MAX_BLOOD_DECALS,
+    MAX_ENEMY_BULLETS, MAX_FIRE_PATCHES, MAX_PARTICLES, MAX_PICKUPS, MAX_PLAYER_BULLETS,
 };
 use crate::domain::profile::Profile;
 use crate::domain::state::{
-    Enemy, EnemyBullet, EnemyBulletStyle, EnvFeatureKind, EnvFeatureState, GameState, LightSource,
-    Particle, ParticleKind, Pickup, PlayerBullet,
+    BloodDecal, Enemy, EnemyBullet, EnemyBulletStyle, EnvFeatureKind, EnvFeatureState, FirePatch,
+    GameState, LightSource, Particle, ParticleKind, Pickup, PlayerBullet, PowerupCard,
 };
-use crate::domain::types::{ClassId, EnemyKind, MoveInput, PowerupKind, RainbowColor, Vec2};
+use crate::domain::types::{
+    ClassId, EnemyKind, MoveInput, PowerupKind, RainbowColor, Vec2, WeaponId,
+};
 
 const WALL_MARGIN: f32 = 0.6;
 const GRAZE_RADIUS: f32 = 1.50;
@@ -22,7 +25,7 @@ const PICKUP_LIFETIME: f32 = 18.0;
 
 /// Advances the game simulation by `dt` seconds (clamped defensively against invalid values).
 pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
-    if state.game_over {
+    if state.game_over || state.pending_cards.is_some() {
         return;
     }
     if !dt_raw.is_finite() || dt_raw <= 0.0 {
@@ -35,10 +38,13 @@ pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
     update_player(state, dt, input);
     update_wave_spawner(state, dt);
     update_auto_fire(state, dt);
+    update_blade_and_fire_powers(state, dt);
     update_player_bullets(state, dt);
+    update_fire_patches(state, dt);
     update_env_features(state, dt);
     update_enemies(state, dt);
     update_orbitals(state, dt);
+    update_blood_blades(state, dt);
     update_enemy_bullets(state, dt);
     update_pickups(state, dt);
     update_particles(state, dt);
@@ -47,7 +53,8 @@ pub fn step(state: &mut GameState, dt_raw: f32, input: MoveInput) {
 }
 
 /// Collects every active dynamic light source in the arena:
-/// player lantern ring, zombie torches, rainbow pickups, colored ammo, active biome features,
+/// player lantern ring, zombie torches, roaring fire pools, spinning blood blades,
+/// rainbow pickups & rare light beacons, colored ammo, active biome features,
 /// orbital guards, and bright glow particles.
 #[must_use]
 pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
@@ -55,10 +62,11 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         1 + state.enemies.len()
             + state.pickups.len()
             + state.env_features.len()
+            + state.fire_patches.len()
             + state.player_bullets.len() / 2,
     );
 
-    // 1. Player softly lit lantern ring (expands & brightens via rainbow powerups).
+    // 1. Player softly lit lantern ring (expands & brightens via rainbow & rare light powerups).
     lights.push(LightSource {
         pos: state.player.pos,
         radius: state.player.effective_light_radius(),
@@ -66,17 +74,37 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         rgb: state.player.lantern_rgb,
     });
 
-    // 2. Orbital Guard indigo shields cast gentle light around the player.
+    // 2. Orbital Guard indigo shields & Whirling Blood Scythes cast vivid light around the player.
     for orb in state.player.orbit_positions() {
         lights.push(LightSource {
             pos: orb,
-            radius: 2.3,
-            intensity: 0.65,
+            radius: 2.6,
+            intensity: 0.72,
             rgb: RainbowColor::Indigo.rgb(),
         });
     }
+    for blade in state.player.blade_positions() {
+        lights.push(LightSource {
+            pos: blade,
+            radius: 2.5,
+            intensity: 0.78,
+            rgb: [255, 42, 72],
+        });
+    }
 
-    // 3. Flickering torches held by zombies!
+    // 3. Roaring ground Fire Patches cast warm flickering pools of firelight!
+    for fire in &state.fire_patches {
+        let fade = (fire.lifetime / fire.max_lifetime.max(0.1)).clamp(0.2, 1.0);
+        let flicker = 0.90 + 0.16 * (state.elapsed * 13.0 + fire.pos.x).sin();
+        lights.push(LightSource {
+            pos: fire.pos,
+            radius: (fire.radius * 2.5 + 2.0) * flicker * fade,
+            intensity: 1.05 * fade,
+            rgb: [255, 132, 36],
+        });
+    }
+
+    // 4. Flickering torches held by zombies!
     for enemy in &state.enemies {
         if !enemy.carries_torch {
             continue;
@@ -87,7 +115,7 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         lights.push(LightSource {
             pos: enemy.pos + Vec2::new(0.45, -0.25),
             radius: spec.torch_radius * flicker * chill_dim,
-            intensity: 0.78 * flicker * chill_dim,
+            intensity: 0.82 * flicker * chill_dim,
             rgb: if enemy.chill_timer > 0.0 {
                 RainbowColor::Blue.rgb()
             } else {
@@ -96,55 +124,77 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
         });
     }
 
-    // 4. Activated environmental features (Braziers, Electrified Water, Ice Mirrors, Moss, Prisms, Runes).
+    // 5. Activated environmental features (Braziers, Electrified Water, Ice Mirrors, Moss, Prisms, Runes).
     for feat in &state.env_features {
         if feat.state != EnvFeatureState::Dormant && feat.light_radius > 0.1 {
             let pulse = 0.92 + 0.10 * (state.elapsed * 6.0 + feat.pos.x).sin();
             lights.push(LightSource {
                 pos: feat.pos,
                 radius: feat.light_radius * pulse,
-                intensity: 0.95,
+                intensity: 1.0,
                 rgb: feat.color,
             });
         }
     }
 
-    // 5. Rainbow pickups pulse softly in the darkness so drops can be spotted.
+    // 6. Powerup pickups pulse in the dark (Very Rare Light Relics shine like beacons!).
     for pickup in &state.pickups {
-        let pulse = 0.85 + 0.20 * (pickup.age * 5.0).sin();
+        let pulse = 0.86 + 0.22 * (pickup.age * 5.5).sin();
+        let (base_r, base_i) = if pickup.kind.is_rare_light_relic() {
+            (6.2, 1.35)
+        } else {
+            (2.9, 0.82)
+        };
         lights.push(LightSource {
             pos: pickup.pos,
-            radius: 2.6 * pulse,
-            intensity: 0.72,
+            radius: base_r * pulse,
+            intensity: base_i,
             rgb: pickup.kind.rgb(),
         });
     }
 
-    // 6. Rainbow player ammo streaks colored light through the dark!
-    for b in state.player_bullets.iter().take(48) {
-        let rgb = b.color.map_or([210, 224, 245], RainbowColor::rgb);
+    // 7. Rainbow & blade player ammo streaks vivid colored light through the dark!
+    for b in state.player_bullets.iter().take(56) {
+        let rgb = if b.is_blade {
+            [255, 92, 68]
+        } else {
+            b.color.map_or([210, 224, 245], RainbowColor::rgb)
+        };
         lights.push(LightSource {
             pos: b.pos,
-            radius: if b.color.is_some() { 2.4 } else { 1.45 },
-            intensity: if b.color.is_some() { 0.58 } else { 0.34 },
+            radius: if b.is_blade || b.applies_burn {
+                2.8
+            } else if b.color.is_some() {
+                2.5
+            } else {
+                1.55
+            },
+            intensity: if b.is_blade || b.applies_burn {
+                0.72
+            } else if b.color.is_some() {
+                0.64
+            } else {
+                0.38
+            },
             rgb,
         });
     }
 
-    // 7. Green spore trails & bright flashes leave lingering light pockets.
-    for p in state.particles.iter().take(36) {
+    // 8. Luminous particles (fire embers, lightning arcs, blade slashes, spore glows) cast real light!
+    for p in state.particles.iter().take(48) {
         if matches!(
             p.kind,
             ParticleKind::SporeGlow
                 | ParticleKind::LightningArc
                 | ParticleKind::HealNova
                 | ParticleKind::FlameEmber
+                | ParticleKind::BladeSlash
         ) {
             let fade = (p.lifetime / p.max_lifetime.max(0.01)).clamp(0.0, 1.0);
             lights.push(LightSource {
                 pos: p.pos,
-                radius: 2.1 * fade + 0.6,
-                intensity: 0.55 * fade,
+                radius: 2.3 * fade + 0.65,
+                intensity: 0.65 * fade,
                 rgb: p.rgb,
             });
         }
@@ -157,7 +207,7 @@ pub fn collect_light_sources(state: &GameState) -> Vec<LightSource> {
 #[must_use]
 pub fn light_at(state: &GameState, lights: &[LightSource], pos: Vec2) -> (f32, [f32; 3]) {
     let base_ambient = (1.0 - biome_spec(state.biome).ambient_darkness) + state.player.night_sight;
-    let mut brightness = base_ambient.clamp(0.02, 0.45);
+    let mut brightness = base_ambient.clamp(0.02, 0.72);
     let mut tint = [0.0_f32; 3];
 
     for light in lights {
@@ -243,6 +293,8 @@ fn update_player(state: &mut GameState, dt: f32, input: MoveInput) {
         .clamp(WALL_MARGIN, ARENA_HEIGHT - WALL_MARGIN);
 
     state.player.orbit_angle = (state.player.orbit_angle + dt * 3.4) % TAU;
+    let blade_speed = 5.4 + 0.45 * state.player.power_weight(PowerupKind::BloodScythe);
+    state.player.blade_angle = (state.player.blade_angle - dt * blade_speed).rem_euclid(TAU);
 }
 
 fn update_wave_spawner(state: &mut GameState, dt: f32) {
@@ -255,53 +307,98 @@ fn update_wave_spawner(state: &mut GameState, dt: f32) {
         return;
     }
 
-    if state.wave_boss_pending && state.wave_spawns_remaining <= 5 {
+    if state.wave_boss_pending && state.wave_spawns_remaining <= 10 {
         state.wave_boss_pending = false;
-        spawn_enemy(state, EnemyKind::BossMarrowKing, None);
-        state.push_toast("BOSS: THE MARROW KING EMERGES FROM THE DARK!", false);
-        state.shake_timer = 0.35;
+        let boss_kind = state.wave_boss_kind.unwrap_or(EnemyKind::BossMarrowKing);
+        spawn_enemy(state, boss_kind, None);
+        let b_name = enemy_spec(boss_kind).name.to_uppercase();
+        state.push_toast(format!("BOSS: {b_name} EMERGES FROM THE DARK!"), false);
+        // Wave 10+: Twin Boss nightmare!
+        if state.wave >= 10 {
+            let second = match boss_kind {
+                EnemyKind::BossMarrowKing => EnemyKind::BossPyreJuggernaut,
+                EnemyKind::BossPyreJuggernaut => EnemyKind::BossPlagueArchon,
+                _ => EnemyKind::BossMarrowKing,
+            };
+            spawn_enemy(state, second, None);
+            state.push_toast("TWIN BOSSES DESCEND ON THE HORDE!", false);
+        }
+        state.shake_timer = 0.40;
     }
 
-    if state.wave_spawns_remaining > 0 {
-        let kind = pick_enemy_kind(state);
-        spawn_enemy(state, kind, None);
-        state.wave_spawns_remaining -= 1;
+    if state.wave_spawns_remaining > 0 && state.enemies.len() < MAX_ACTIVE_ENEMIES {
+        // Early waves spawn steady streams of weak Shamblers; Wave 3+ surges with multi-zombie packs!
+        let pack_size: u32 = match state.wave {
+            0..=1 => 2,
+            2..=3 => 2,
+            4..=5 => 3,
+            _ => 4,
+        }
+        .min(state.wave_spawns_remaining)
+        .min((MAX_ACTIVE_ENEMIES - state.enemies.len()) as u32);
 
-        let base_interval = (1.05 - (state.wave as f32) * 0.065).max(0.28);
+        for _ in 0..pack_size {
+            let kind = pick_enemy_kind(state);
+            spawn_enemy(state, kind, None);
+            state.wave_spawns_remaining -= 1;
+        }
+
+        let base_interval = match state.wave {
+            0..=1 => 0.92,
+            2 => 0.78,
+            w => (0.76 * 0.87_f32.powi((w - 2).min(10) as i32)).max(0.20),
+        };
         let overdrive_mult = if state.loadout.overdrive { 0.78 } else { 1.0 };
-        state.spawn_timer = base_interval * overdrive_mult * state.rng.range_f32(0.8, 1.2);
+        state.spawn_timer = base_interval * overdrive_mult * state.rng.range_f32(0.8, 1.18);
     }
 }
 
 fn pick_enemy_kind(state: &mut GameState) -> EnemyKind {
     let roll = state.rng.next_f32();
     match state.wave {
-        1 => {
-            if roll < 0.70 {
+        // Wave 1: Very easy start with lots of low-level Shamblers!
+        1 => EnemyKind::Shambler,
+        // Wave 2: Mostly Shamblers with a few Acid Spitters.
+        2 => {
+            if roll < 0.80 {
                 EnemyKind::Shambler
             } else {
                 EnemyKind::Spitter
             }
         }
-        2 => {
-            if roll < 0.48 {
+        // Wave 3: Bloaters join + first Boss (Marrow King).
+        3 => {
+            if roll < 0.56 {
                 EnemyKind::Shambler
-            } else if roll < 0.76 {
+            } else if roll < 0.80 {
                 EnemyKind::Spitter
-            } else if roll < 0.92 {
+            } else {
                 EnemyKind::Bloater
+            }
+        }
+        // Wave 4: Screamers & Turrets enter the fray.
+        4 => {
+            if roll < 0.42 {
+                EnemyKind::Shambler
+            } else if roll < 0.65 {
+                EnemyKind::Spitter
+            } else if roll < 0.82 {
+                EnemyKind::Bloater
+            } else if roll < 0.94 {
+                EnemyKind::Screamer
             } else {
                 EnemyKind::NecroTurret
             }
         }
+        // Wave 5+: Relentless high-threat elite mix.
         _ => {
-            if roll < 0.34 {
+            if roll < 0.28 {
                 EnemyKind::Shambler
-            } else if roll < 0.56 {
+            } else if roll < 0.50 {
                 EnemyKind::Spitter
-            } else if roll < 0.74 {
+            } else if roll < 0.70 {
                 EnemyKind::Bloater
-            } else if roll < 0.90 {
+            } else if roll < 0.88 {
                 EnemyKind::Screamer
             } else {
                 EnemyKind::NecroTurret
@@ -314,7 +411,7 @@ fn pick_enemy_kind(state: &mut GameState) -> EnemyKind {
 pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<Vec2>) {
     let spec = enemy_spec(kind);
     let pos = override_pos.unwrap_or_else(|| pick_edge_spawn(state));
-    let wave_hp_scale = 1.0 + ((state.wave.saturating_sub(1)) as f32) * 0.16;
+    let wave_hp_scale = wave_hp_multiplier(state.wave);
     let time_hp_scale = enemy_hp_time_multiplier(state.elapsed);
     let overdrive_scale = if state.loadout.overdrive { 1.15 } else { 1.0 };
     let hp = spec.base_hp * wave_hp_scale * time_hp_scale * overdrive_scale;
@@ -323,16 +420,20 @@ pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<
     let id = state.next_enemy_id;
     state.next_enemy_id = state.next_enemy_id.saturating_add(1);
 
-    let initial_cooldown = if kind == EnemyKind::BossMarrowKing {
-        1.1
+    let initial_cooldown = if kind.is_boss() {
+        1.0
     } else {
         spec.fire_cooldown * state.rng.range_f32(0.45, 0.95)
     };
 
     // Most zombies hold flickering torches so pools of torchlight stalk you through the darkness!
-    let carries_torch = match kind {
-        EnemyKind::BossMarrowKing | EnemyKind::NecroTurret | EnemyKind::Bloater => true,
-        _ => state.rng.chance(0.82),
+    let carries_torch = if kind.is_boss() {
+        true
+    } else {
+        match kind {
+            EnemyKind::NecroTurret | EnemyKind::Bloater => true,
+            _ => state.rng.chance(0.84),
+        }
     };
     let torch_phase = state.rng.range_f32(0.0, TAU);
 
@@ -349,6 +450,7 @@ pub fn spawn_enemy(state: &mut GameState, kind: EnemyKind, override_pos: Option<
         pattern_angle: state.rng.range_f32(0.0, TAU),
         hit_flash: 0.0,
         burn_timer: 0.0,
+        bleed_timer: 0.0,
         chill_timer: 0.0,
         strafe_dir,
         orbit_hit_cooldown: 0.0,
@@ -421,7 +523,10 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
 
     let speed_mult = 1.0 + 0.10 * yellow_weight;
     let time_dmg = time_damage_multiplier(state.elapsed);
-    let damage_mult = (1.0 + 0.28 * red_weight) * time_dmg;
+    let light_relic_bonus = 1.0
+        + 0.15 * f32::from(state.player.stack(PowerupKind::SolarCrown))
+        + 0.20 * f32::from(state.player.stack(PowerupKind::Dawnbreaker));
+    let damage_mult = (1.0 + 0.28 * red_weight) * light_relic_bonus * time_dmg;
     let pierce = w_spec
         .base_pierce
         .saturating_add(state.player.stack(PowerupKind::VenomPierce));
@@ -429,8 +534,11 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
         .base_bounces
         .saturating_add(state.player.stack(PowerupKind::GlacialBounce));
     let chain_level = state.player.stack(PowerupKind::ArcHaste);
-    let applies_burn = w_spec.applies_burn || state.player.stack(PowerupKind::CrimsonPower) > 0;
+    let applies_burn = w_spec.applies_burn
+        || state.player.stack(PowerupKind::CrimsonPower) > 0
+        || state.player.stack(PowerupKind::HellfireNapalm) > 0;
     let applies_chill = state.player.stack(PowerupKind::GlacialBounce) > 0;
+    let is_blade = state.player.weapon == WeaponId::Sawblade;
     let homing = w_spec.homing_strength + violet_weight * 1.6;
 
     let spread_total = if total_pellets <= 1 {
@@ -464,11 +572,204 @@ fn update_auto_fire(state: &mut GameState, dt: f32) {
             homing,
             applies_burn,
             applies_chill,
+            is_blade,
             chain_level,
             lifetime: w_spec.bullet_lifetime,
             is_spark: false,
             last_hit_enemy: None,
         });
+    }
+}
+
+/// Triggers periodic Razor Saw Volley bursts and blazing Inferno Nova shockwaves.
+fn update_blade_and_fire_powers(state: &mut GameState, dt: f32) {
+    let time_dmg = time_damage_multiplier(state.elapsed);
+    let saw_stacks = state.player.stack(PowerupKind::SawVolley);
+    if saw_stacks > 0 {
+        state.player.saw_volley_timer -= dt;
+        if state.player.saw_volley_timer <= 0.0 {
+            let saw_w = state.player.power_weight(PowerupKind::SawVolley);
+            let interval = (2.25 - 0.22 * saw_w).max(0.85);
+            state.player.saw_volley_timer = interval;
+            let count = 3 + usize::from(saw_stacks);
+            let base = state.player.facing.angle();
+            for k in 0..count {
+                if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
+                    break;
+                }
+                let angle = base + (k as f32) * (TAU / (count as f32));
+                state.player_bullets.push(PlayerBullet {
+                    pos: state.player.pos + Vec2::from_angle(angle).scale(0.8),
+                    vel: Vec2::from_angle(angle).scale(21.0),
+                    damage: (22.0 + 5.0 * saw_w) * time_dmg,
+                    weapon: WeaponId::Sawblade,
+                    color: Some(RainbowColor::Orange),
+                    pierce_left: 2 + saw_stacks / 2,
+                    bounces_left: 2,
+                    homing: 0.0,
+                    applies_burn: state.player.stack(PowerupKind::HellfireNapalm) > 0,
+                    applies_chill: false,
+                    is_blade: true,
+                    chain_level: 0,
+                    lifetime: 2.6,
+                    is_spark: false,
+                    last_hit_enemy: None,
+                });
+            }
+            spawn_colored_particles(
+                state,
+                state.player.pos,
+                ParticleKind::BladeSlash,
+                [255, 168, 86],
+                8,
+            );
+        }
+    }
+
+    let nova_stacks = state.player.stack(PowerupKind::EmberNova);
+    if nova_stacks > 0 {
+        state.player.ember_nova_timer -= dt;
+        if state.player.ember_nova_timer <= 0.0 {
+            let nova_w = state.player.power_weight(PowerupKind::EmberNova);
+            let interval = (3.4 - 0.30 * nova_w).max(1.35);
+            state.player.ember_nova_timer = interval;
+            let count = 8 + usize::from(nova_stacks) * 2;
+            let origin = state.player.pos;
+            for k in 0..count {
+                if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
+                    break;
+                }
+                let angle = (k as f32) * (TAU / (count as f32)) + state.elapsed;
+                state.player_bullets.push(PlayerBullet {
+                    pos: origin + Vec2::from_angle(angle).scale(0.9),
+                    vel: Vec2::from_angle(angle).scale(16.5),
+                    damage: (16.0 + 4.5 * nova_w) * time_dmg,
+                    weapon: WeaponId::CinderLance,
+                    color: Some(RainbowColor::Yellow),
+                    pierce_left: 1,
+                    bounces_left: 0,
+                    homing: 0.0,
+                    applies_burn: true,
+                    applies_chill: false,
+                    is_blade: false,
+                    chain_level: 0,
+                    lifetime: 0.95,
+                    is_spark: true,
+                    last_hit_enemy: None,
+                });
+            }
+            spawn_fire_patch(state, origin, 2.2 + 0.25 * nova_w, 4.5, false);
+            trigger_env_with_color(state, origin, RainbowColor::Orange, 6.5);
+            state.player.light_surge_timer = state.player.light_surge_timer.max(2.2);
+            spawn_colored_particles(state, origin, ParticleKind::FlameEmber, [255, 198, 48], 14);
+        }
+    }
+}
+
+/// Deposits a persistent crimson blood splatter on the ground and sprays arterial droplets.
+pub fn spawn_blood_splatter(state: &mut GameState, pos: Vec2, heavy: bool) {
+    let decal_count = if heavy { 2 } else { 1 };
+    for _ in 0..decal_count {
+        if state.blood_decals.len() >= MAX_BLOOD_DECALS {
+            state.blood_decals.remove(0);
+        }
+        let jitter = Vec2::new(
+            state.rng.range_f32(-0.55, 0.55),
+            state.rng.range_f32(-0.55, 0.55),
+        );
+        let p = Vec2::new(
+            (pos.x + jitter.x).clamp(0.8, ARENA_WIDTH - 0.8),
+            (pos.y + jitter.y).clamp(0.8, ARENA_HEIGHT - 0.8),
+        );
+        let radius = if heavy {
+            state.rng.range_f32(0.55, 1.15)
+        } else {
+            state.rng.range_f32(0.32, 0.68)
+        };
+        let shade = state.rng.gen_index(3) as u8;
+        state.blood_decals.push(BloodDecal {
+            pos: p,
+            radius,
+            shade,
+        });
+    }
+    let droplets = if heavy { 9 } else { 4 };
+    spawn_colored_particles(state, pos, ParticleKind::BloodDrop, [214, 18, 38], droplets);
+}
+
+/// Spawns a blazing ground fire pool that illuminates the darkness and roasts targets.
+pub fn spawn_fire_patch(
+    state: &mut GameState,
+    pos: Vec2,
+    radius: f32,
+    duration: f32,
+    hurts_player: bool,
+) {
+    if state.fire_patches.len() >= MAX_FIRE_PATCHES {
+        state.fire_patches.remove(0);
+    }
+    let p = Vec2::new(
+        pos.x.clamp(1.0, ARENA_WIDTH - 1.0),
+        pos.y.clamp(1.0, ARENA_HEIGHT - 1.0),
+    );
+    state.fire_patches.push(FirePatch {
+        pos: p,
+        radius,
+        lifetime: duration,
+        max_lifetime: duration,
+        tick_timer: 0.08,
+        hurts_player,
+    });
+    spawn_colored_particles(state, p, ParticleKind::FlameEmber, [255, 148, 36], 5);
+}
+
+fn update_fire_patches(state: &mut GameState, dt: f32) {
+    let time_dmg = time_damage_multiplier(state.elapsed);
+    let napalm_w = state.player.power_weight(PowerupKind::HellfireNapalm);
+    let mut ember_spawns = Vec::new();
+    let mut i = 0;
+    while i < state.fire_patches.len() {
+        state.fire_patches[i].lifetime -= dt;
+        if state.fire_patches[i].lifetime <= 0.0 {
+            state.fire_patches.swap_remove(i);
+            continue;
+        }
+        state.fire_patches[i].tick_timer -= dt;
+        let fp = state.fire_patches[i];
+        if state.rng.chance(dt * 7.0) {
+            let jitter = Vec2::new(
+                state.rng.range_f32(-fp.radius * 0.7, fp.radius * 0.7),
+                state.rng.range_f32(-fp.radius * 0.7, fp.radius * 0.7),
+            );
+            ember_spawns.push(fp.pos + jitter);
+        }
+        if fp.tick_timer <= 0.0 {
+            state.fire_patches[i].tick_timer = 0.25;
+            let r_sq = (fp.radius + 0.5) * (fp.radius + 0.5);
+            if fp.hurts_player {
+                if state.player.pos.dist_sq(fp.pos) <= fp.radius * fp.radius {
+                    damage_player(state);
+                }
+            } else {
+                let tick_dmg = (10.5 + 3.2 * napalm_w) * time_dmg;
+                for ei in 0..state.enemies.len() {
+                    if state.enemies[ei].pos.dist_sq(fp.pos) <= r_sq {
+                        apply_damage_to_enemy(
+                            state,
+                            ei,
+                            tick_dmg,
+                            true,
+                            false,
+                            Some(RainbowColor::Orange),
+                        );
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    for ep in ember_spawns {
+        spawn_colored_particles(state, ep, ParticleKind::FlameEmber, [255, 178, 48], 1);
     }
 }
 
@@ -536,6 +837,8 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                 RainbowColor::Green.rgb(),
                 1,
             );
+        } else if state.player_bullets[i].applies_burn && state.rng.chance(dt * 9.0) {
+            spawn_colored_particles(state, new_pos, ParticleKind::FlameEmber, [255, 162, 42], 1);
         }
 
         // Colored ammo interacts with biome environment features as it flies through them!
@@ -597,7 +900,12 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                 if last_hit == Some(enemy.id) {
                     continue;
                 }
-                let hit_r = enemy.radius + 0.35;
+                let hit_r = enemy.radius
+                    + if state.player_bullets[i].is_blade {
+                        0.55
+                    } else {
+                        0.35
+                    };
                 if b_pos.dist_sq(enemy.pos) <= hit_r * hit_r {
                     hit_idx = Some(idx);
                     break;
@@ -609,6 +917,7 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                 let ammo_color = state.player_bullets[i].color;
                 let applies_burn = state.player_bullets[i].applies_burn;
                 let applies_chill = state.player_bullets[i].applies_chill;
+                let is_blade = state.player_bullets[i].is_blade;
                 let chain_level = state.player_bullets[i].chain_level;
                 let enemy_id = state.enemies[enemy_idx].id;
                 let enemy_kind = state.enemies[enemy_idx].kind;
@@ -626,6 +935,35 @@ fn update_player_bullets(state: &mut GameState, dt: f32) {
                     applies_chill || ammo_color == Some(RainbowColor::Blue),
                     ammo_color,
                 );
+
+                // Blades inflict heavy bleeding & spray fountains of blood!
+                if is_blade {
+                    if enemy_idx < state.enemies.len() {
+                        state.enemies[enemy_idx].bleed_timer = 3.5;
+                    }
+                    spawn_blood_splatter(state, enemy_pos, true);
+                    spawn_colored_particles(
+                        state,
+                        enemy_pos,
+                        ParticleKind::BladeSlash,
+                        [255, 86, 102],
+                        4,
+                    );
+                } else if state.rng.chance(0.45) {
+                    spawn_blood_splatter(state, enemy_pos, false);
+                }
+
+                // Hellfire Napalm ignites roaring ground fire pools on hits!
+                let napalm = state.player.stack(PowerupKind::HellfireNapalm);
+                if napalm > 0 && state.rng.chance(0.28 + 0.08 * f32::from(napalm)) {
+                    spawn_fire_patch(
+                        state,
+                        enemy_pos,
+                        1.55 + 0.20 * f32::from(napalm),
+                        4.2,
+                        false,
+                    );
+                }
 
                 // Special rainbow-vs-zombie reactions:
                 if let Some(color) = ammo_color {
@@ -947,6 +1285,7 @@ fn update_env_features(state: &mut GameState, dt: f32) {
                 homing: 1.5,
                 applies_burn: color == RainbowColor::Red,
                 applies_chill: color == RainbowColor::Blue,
+                is_blade: false,
                 chain_level: u8::from(color == RainbowColor::Yellow),
                 lifetime: 1.4,
                 is_spark: true,
@@ -1040,8 +1379,8 @@ fn update_enemies(state: &mut GameState, dt: f32) {
 
         if state.enemies[i].burn_timer > 0.0 {
             state.enemies[i].burn_timer = (state.enemies[i].burn_timer - dt).max(0.0);
-            state.enemies[i].hp -= 9.5 * time_damage_multiplier(state.elapsed) * dt;
-            if state.rng.chance(dt * 4.0) {
+            state.enemies[i].hp -= 10.5 * time_damage_multiplier(state.elapsed) * dt;
+            if state.rng.chance(dt * 5.0) {
                 let p = state.enemies[i].pos;
                 spawn_colored_particles(
                     state,
@@ -1050,6 +1389,15 @@ fn update_enemies(state: &mut GameState, dt: f32) {
                     RainbowColor::Orange.rgb(),
                     1,
                 );
+            }
+        }
+
+        if state.enemies[i].bleed_timer > 0.0 {
+            state.enemies[i].bleed_timer = (state.enemies[i].bleed_timer - dt).max(0.0);
+            state.enemies[i].hp -= 13.5 * time_damage_multiplier(state.elapsed) * dt;
+            if state.rng.chance(dt * 6.5) {
+                let p = state.enemies[i].pos;
+                spawn_colored_particles(state, p, ParticleKind::BloodDrop, [214, 18, 38], 1);
             }
         }
 
@@ -1109,6 +1457,26 @@ fn update_enemies(state: &mut GameState, dt: f32) {
                     delta.normalized()
                 } else {
                     Vec2::ZERO
+                }
+            }
+            EnemyKind::BossPyreJuggernaut => {
+                // Relentlessly stalks and charges the player, leaving scorching fire pools behind!
+                if state.rng.chance(dt * 1.4) {
+                    let fp = state.enemies[i].pos;
+                    spawn_fire_patch(state, fp, 1.85, 3.6, true);
+                }
+                let tangent = Vec2::new(-dir.y, dir.x).scale(state.enemies[i].strafe_dir * 0.30);
+                (dir + tangent).normalized()
+            }
+            EnemyKind::BossPlagueArchon => {
+                // Circles menacingly at mid-range weaving dense twin bullet-hell curtains.
+                let tangent = Vec2::new(-dir.y, dir.x).scale(state.enemies[i].strafe_dir);
+                if dist > 9.5 {
+                    (dir.scale(0.7) + tangent.scale(0.6)).normalized()
+                } else if dist < 6.0 {
+                    (dir.scale(-0.5) + tangent.scale(0.8)).normalized()
+                } else {
+                    tangent
                 }
             }
         };
@@ -1209,12 +1577,12 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
                         spawn_enemy_bullet(
                             state,
                             enemy_pos,
-                            Vec2::from_angle(angle).scale(7.2 * overdrive_speed),
+                            Vec2::from_angle(angle).scale(7.4 * overdrive_speed),
                             EnemyBulletStyle::Boss,
                         );
                     }
                     state.enemies[idx].pattern_angle = (base + 0.28) % TAU;
-                    state.enemies[idx].fire_timer = 0.58;
+                    state.enemies[idx].fire_timer = 0.56;
                 }
                 2 => {
                     for k in 0..12 {
@@ -1226,7 +1594,7 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
                             EnemyBulletStyle::Boss,
                         );
                     }
-                    state.enemies[idx].fire_timer = 1.05;
+                    state.enemies[idx].fire_timer = 1.0;
                 }
                 _ => {
                     for k in -2..=2 {
@@ -1234,18 +1602,123 @@ fn fire_enemy_pattern(state: &mut GameState, idx: usize) {
                         spawn_enemy_bullet(
                             state,
                             enemy_pos,
-                            Vec2::from_angle(angle).scale(9.5 * overdrive_speed),
+                            Vec2::from_angle(angle).scale(9.6 * overdrive_speed),
                             EnemyBulletStyle::Boss,
                         );
                     }
-                    if state.enemies.len() < 14 {
+                    if state.enemies.len() < 18 {
                         spawn_enemy(
                             state,
                             EnemyKind::Shambler,
                             Some(enemy_pos + Vec2::new(1.5, 0.5)),
                         );
                     }
-                    state.enemies[idx].fire_timer = 1.1;
+                    state.enemies[idx].fire_timer = 1.05;
+                }
+            }
+            state.enemies[idx].pattern_phase = phase.wrapping_add(1);
+        }
+        EnemyKind::BossPyreJuggernaut => {
+            let phase = state.enemies[idx].pattern_phase;
+            let base = state.enemies[idx].pattern_angle;
+            match phase % 3 {
+                0 => {
+                    // Colossal blazing cleaver wave aimed toward the player.
+                    for k in -3..=3 {
+                        let angle = to_player_angle + (k as f32) * 0.14;
+                        spawn_enemy_bullet(
+                            state,
+                            enemy_pos,
+                            Vec2::from_angle(angle).scale(10.2 * overdrive_speed),
+                            EnemyBulletStyle::Turret,
+                        );
+                    }
+                    spawn_fire_patch(state, enemy_pos, 2.3, 4.2, true);
+                    state.enemies[idx].fire_timer = 0.85;
+                }
+                1 => {
+                    // Expanding 14-bolt inferno ring.
+                    for k in 0..14 {
+                        let angle = base + (k as f32) * (TAU / 14.0);
+                        spawn_enemy_bullet(
+                            state,
+                            enemy_pos,
+                            Vec2::from_angle(angle).scale(7.6 * overdrive_speed),
+                            EnemyBulletStyle::Boss,
+                        );
+                    }
+                    state.enemies[idx].pattern_angle = (base + 0.22) % TAU;
+                    state.enemies[idx].fire_timer = 0.92;
+                }
+                _ => {
+                    // Summons burning Bloater + Shambler vanguard.
+                    if state.enemies.len() < 22 {
+                        spawn_enemy(
+                            state,
+                            EnemyKind::Bloater,
+                            Some(enemy_pos + Vec2::new(2.0, -1.0)),
+                        );
+                        spawn_enemy(
+                            state,
+                            EnemyKind::Shambler,
+                            Some(enemy_pos + Vec2::new(-2.0, 1.0)),
+                        );
+                    }
+                    state.enemies[idx].fire_timer = 1.15;
+                }
+            }
+            state.enemies[idx].pattern_phase = phase.wrapping_add(1);
+        }
+        EnemyKind::BossPlagueArchon => {
+            let phase = state.enemies[idx].pattern_phase;
+            let base = state.enemies[idx].pattern_angle;
+            match phase % 4 {
+                0 | 1 => {
+                    // Counter-rotating twin 8-arm bullet-hell spirals!
+                    let dir_sign = if phase.is_multiple_of(2) { 1.0 } else { -1.0 };
+                    for arm in 0..8 {
+                        let angle = base + (arm as f32) * (TAU / 8.0);
+                        spawn_enemy_bullet(
+                            state,
+                            enemy_pos,
+                            Vec2::from_angle(angle).scale(8.4 * overdrive_speed),
+                            EnemyBulletStyle::Spiral,
+                        );
+                    }
+                    state.enemies[idx].pattern_angle = (base + 0.26 * dir_sign).rem_euclid(TAU);
+                    state.enemies[idx].fire_timer = 0.44;
+                }
+                2 => {
+                    // 16-shot radial crimsonnova + aimed 5-way sniper lance.
+                    for k in 0..16 {
+                        let angle = base + (k as f32) * (TAU / 16.0);
+                        spawn_enemy_bullet(
+                            state,
+                            enemy_pos,
+                            Vec2::from_angle(angle).scale(7.0 * overdrive_speed),
+                            EnemyBulletStyle::Boss,
+                        );
+                    }
+                    for k in -2..=2 {
+                        let angle = to_player_angle + (k as f32) * 0.12;
+                        spawn_enemy_bullet(
+                            state,
+                            enemy_pos,
+                            Vec2::from_angle(angle).scale(11.4 * overdrive_speed),
+                            EnemyBulletStyle::Bloat,
+                        );
+                    }
+                    state.enemies[idx].fire_timer = 0.90;
+                }
+                _ => {
+                    if state.enemies.len() < 24 {
+                        spawn_enemy(
+                            state,
+                            EnemyKind::Screamer,
+                            Some(enemy_pos + Vec2::new(1.8, 1.2)),
+                        );
+                    }
+                    state.enemies[idx].fire_timer = 0.85;
                 }
             }
             state.enemies[idx].pattern_phase = phase.wrapping_add(1);
@@ -1281,6 +1754,18 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
         .last_hit_color
         .map_or([102, 214, 96], RainbowColor::rgb);
     spawn_colored_particles(state, dead.pos, ParticleKind::ZombieBurst, burst_rgb, 6);
+    // Every kill leaves a bloody gore splatter — massive if bleeding or boss!
+    spawn_blood_splatter(
+        state,
+        dead.pos,
+        dead.bleed_timer > 0.0 || dead.kind.is_boss(),
+    );
+
+    // Hellfire Napalm leaves roaring fire pools on slain enemies!
+    let napalm = state.player.stack(PowerupKind::HellfireNapalm);
+    if napalm > 0 && state.rng.chance(0.45 + 0.10 * f32::from(napalm)) {
+        spawn_fire_patch(state, dead.pos, 1.65 + 0.25 * f32::from(napalm), 4.6, false);
+    }
 
     // Bloater death: 8-way radial ring (halved to 4 if cauterized by Red ammo, slower if chilled by Blue!).
     if dead.kind == EnemyKind::Bloater {
@@ -1297,8 +1782,9 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
         }
     }
 
-    // Pyro passive: Wildfire — burning zombies explode into 4 lit orange/red ember sparks!
+    // Pyro passive: Wildfire — burning zombies explode into 4 lit orange/red ember sparks + fire pool!
     if state.player.class == ClassId::Pyro && dead.burn_timer > 0.0 {
+        spawn_fire_patch(state, dead.pos, 1.5, 3.2, false);
         for k in 0..4 {
             if state.player_bullets.len() >= MAX_PLAYER_BULLETS {
                 break;
@@ -1307,7 +1793,7 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
             state.player_bullets.push(PlayerBullet {
                 pos: dead.pos,
                 vel: Vec2::from_angle(angle).scale(16.0),
-                damage: 12.0,
+                damage: 12.0 * time_damage_multiplier(state.elapsed),
                 weapon: state.player.weapon,
                 color: Some(RainbowColor::Orange),
                 pierce_left: 0,
@@ -1315,6 +1801,7 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
                 homing: 0.0,
                 applies_burn: true,
                 applies_chill: false,
+                is_blade: false,
                 chain_level: 0,
                 lifetime: 0.55,
                 is_spark: true,
@@ -1353,21 +1840,34 @@ fn handle_enemy_death(state: &mut GameState, dead: &Enemy) {
         }
     }
 
-    // Boss death rewards & bullet clear!
-    if dead.kind == EnemyKind::BossMarrowKing {
+    // Boss death rewards & bullet clear (applies to all 3 Boss archetypes!).
+    if dead.kind.is_boss() {
         state.summary.bosses_defeated = state.summary.bosses_defeated.saturating_add(1);
         state.enemy_bullets.clear();
-        state.shake_timer = 0.55;
-        state.player.light_surge_timer = 4.0;
-        spawn_colored_particles(state, dead.pos, ParticleKind::Shockwave, [255, 212, 59], 14);
-        state.push_toast("THE MARROW KING FALLS! +3 RAINBOW DROPS!", false);
-        for offset in [
+        state.shake_timer = 0.60;
+        state.player.light_surge_timer = 4.5;
+        spawn_colored_particles(state, dead.pos, ParticleKind::Shockwave, [255, 212, 59], 16);
+        let b_name = spec.name.to_uppercase();
+        state.push_toast(format!("{b_name} FALLS! +3 POWERUP DROPS!"), false);
+        for (idx, offset) in [
             Vec2::new(-1.4, 0.0),
             Vec2::new(0.0, 0.8),
             Vec2::new(1.4, 0.0),
-        ] {
-            let kind = roll_powerup_kind(state);
-            spawn_pickup(state, dead.pos + offset, kind);
+        ]
+        .iter()
+        .enumerate()
+        {
+            // Bosses have a small bonus chance on drop #2 to drop a Very Rare Light Relic!
+            let kind = if idx == 1 && state.rng.chance(0.22) {
+                if state.rng.chance(0.60) {
+                    PowerupKind::SolarCrown
+                } else {
+                    PowerupKind::Dawnbreaker
+                }
+            } else {
+                roll_powerup_kind(state)
+            };
+            spawn_pickup(state, dead.pos + *offset, kind);
         }
         return;
     }
@@ -1489,6 +1989,38 @@ fn update_orbitals(state: &mut GameState, _dt: f32) {
     }
 }
 
+/// Sweeps whirling crimson Blood Scythes around the player, cleaving hordes & spraying blood!
+fn update_blood_blades(state: &mut GameState, _dt: f32) {
+    let blades = state.player.blade_positions();
+    if blades.is_empty() {
+        return;
+    }
+    let blade_w = state.player.power_weight(PowerupKind::BloodScythe);
+    let blade_dmg = (18.0 + 6.5 * blade_w) * time_damage_multiplier(state.elapsed);
+    for blade_pos in blades {
+        for ei in 0..state.enemies.len() {
+            if state.enemies[ei].orbit_hit_cooldown > 0.0 {
+                continue;
+            }
+            let r = state.enemies[ei].radius + 0.85;
+            if state.enemies[ei].pos.dist_sq(blade_pos) <= r * r {
+                state.enemies[ei].orbit_hit_cooldown = 0.24;
+                state.enemies[ei].bleed_timer = 4.0;
+                let e_pos = state.enemies[ei].pos;
+                apply_damage_to_enemy(state, ei, blade_dmg, false, false, Some(RainbowColor::Red));
+                spawn_blood_splatter(state, e_pos, true);
+                spawn_colored_particles(
+                    state,
+                    blade_pos,
+                    ParticleKind::BladeSlash,
+                    [255, 58, 86],
+                    4,
+                );
+            }
+        }
+    }
+}
+
 fn update_enemy_bullets(state: &mut GameState, dt: f32) {
     let hit_r = state.player.hitbox_radius();
     let mut i = 0;
@@ -1575,6 +2107,7 @@ fn damage_player(state: &mut GameState) {
         3.2
     };
     clear_enemy_bullets_within(state, state.player.pos, clear_radius);
+    spawn_blood_splatter(state, state.player.pos, true);
     spawn_colored_particles(
         state,
         state.player.pos,
@@ -1618,6 +2151,11 @@ fn update_pickups(state: &mut GameState, dt: f32) {
 
         if state.pickups[i].pos.dist_sq(state.player.pos) <= PICKUP_RADIUS * PICKUP_RADIUS {
             let pickup = state.pickups.swap_remove(i);
+            if state.card_draft_enabled && pickup.kind != PowerupKind::PrismMedkit {
+                let cards = state.generate_card_draft(pickup.kind, pickup.scarcity_mult);
+                state.pending_cards = Some(cards);
+                return;
+            }
             apply_powerup_with_mult(state, pickup.kind, pickup.scarcity_mult);
         } else {
             i += 1;
@@ -1625,26 +2163,48 @@ fn update_pickups(state: &mut GameState, dt: f32) {
     }
 }
 
+/// Resolves the active 3-card powerup draft by choosing card `index` (`0..3`).
+pub fn choose_powerup_card(state: &mut GameState, index: usize) -> Option<PowerupCard> {
+    let cards = state.pending_cards.take()?;
+    let chosen = cards[index.min(2)].clone();
+    apply_powerup_with_mult(state, chosen.kind, chosen.scarcity_mult);
+    Some(chosen)
+}
+
 /// Applies a powerup at default `1.0x` multiplier (helper for starter slots & tests).
 pub fn apply_powerup(state: &mut GameState, kind: PowerupKind) {
     apply_powerup_with_mult(state, kind, 1.0);
 }
 
-/// Applies a picked-up rainbow powerup scaled by its Master Drop Sheet scarcity multiplier.
+/// Applies a picked-up powerup scaled by its Master Drop Sheet scarcity multiplier.
 pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcity_mult: f32) {
     state.summary.powerups_collected = state.summary.powerups_collected.saturating_add(1);
     let spec = powerup_spec(kind);
-    let mult = scarcity_mult.clamp(0.55, 2.0);
+    let mult = scarcity_mult.clamp(0.55, 2.2);
 
-    // Picking up a rainbow drop also pulses nearby biome environment features in its color!
+    // Picking up a drop pulses nearby biome environment features in its color!
     if let Some(rc) = kind.rainbow_color() {
         let p = state.player.pos;
-        trigger_env_with_color(state, p, rc, 4.5);
+        trigger_env_with_color(
+            state,
+            p,
+            rc,
+            if kind.is_rare_light_relic() {
+                10.0
+            } else {
+                4.5
+            },
+        );
     } else {
-        // Prismatic Medkit pulses all nearby Prism Obelisks & Braziers!
+        // Prismatic Medkit & Dawnbreaker pulse all nearby Prism Obelisks & Braziers!
         let p = state.player.pos;
-        trigger_env_with_color(state, p, RainbowColor::Orange, 6.0);
-        trigger_env_with_color(state, p, RainbowColor::Indigo, 6.0);
+        let reach = if kind == PowerupKind::Dawnbreaker {
+            16.0
+        } else {
+            6.0
+        };
+        trigger_env_with_color(state, p, RainbowColor::Orange, reach);
+        trigger_env_with_color(state, p, RainbowColor::Indigo, reach);
     }
 
     if kind == PowerupKind::PrismMedkit {
@@ -1665,7 +2225,9 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
     }
 
     let current = state.player.stack(kind);
-    let rarity_tag = if mult >= 1.25 {
+    let rarity_tag = if kind.is_rare_light_relic() {
+        spec.rarity.label()
+    } else if mult >= 1.25 {
         "RARE!"
     } else if mult <= 0.80 {
         "COMMON"
@@ -1683,7 +2245,7 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
                 next,
                 mult
             ),
-            false,
+            kind.is_rare_light_relic(),
         );
     } else {
         let bonus = (250.0 * mult).round() as u64;
@@ -1701,13 +2263,17 @@ pub fn apply_powerup_with_mult(state: &mut GameState, kind: PowerupKind, scarcit
             false,
         );
     }
-    spawn_colored_particles(
-        state,
-        state.player.pos,
-        ParticleKind::GrazeSpark,
-        kind.rgb(),
-        6,
-    );
+    let burst_count = if kind.is_rare_light_relic() { 18 } else { 7 };
+    let burst_kind = if kind.is_rare_light_relic() {
+        ParticleKind::HealNova
+    } else if kind.is_fire() {
+        ParticleKind::FlameEmber
+    } else if kind.is_blade() {
+        ParticleKind::BladeSlash
+    } else {
+        ParticleKind::GrazeSpark
+    };
+    spawn_colored_particles(state, state.player.pos, burst_kind, kind.rgb(), burst_count);
 }
 
 fn heal_or_shield(state: &mut GameState) {

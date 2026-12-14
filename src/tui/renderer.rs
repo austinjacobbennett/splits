@@ -842,6 +842,8 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
             let (ch, col) = match p.kind {
                 ParticleKind::HitSpark => ('*', palette::BULLET_CARBINE),
                 ParticleKind::ZombieBurst => ('%', palette::ENEMY_SHAMBLER),
+                ParticleKind::BloodDrop => ('.', palette::HP_RED),
+                ParticleKind::BladeSlash => ('/', palette::HP_RED),
                 ParticleKind::GrazeSpark => ('✦', palette::PLAYER_MAIN),
                 ParticleKind::LightningArc => ('⚡', palette::BULLET_VOLT),
                 ParticleKind::FlameEmber => ('^', palette::ENEMY_BURNING),
@@ -881,7 +883,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
             } else {
                 weapon_color(b.weapon)
             };
-            let ch = if b.weapon == WeaponId::Sawblade {
+            let ch = if b.is_blade || b.weapon == WeaponId::Sawblade {
                 if ((state.elapsed * 20.0) as u32).is_multiple_of(2) {
                     '✹'
                 } else {
@@ -896,7 +898,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
         }
     }
 
-    // 4. Zombies & Boss.
+    // 4. Zombies & Bosses.
     for e in &state.enemies {
         if let Some((sx, sy)) = world_to_screen(e.pos, cam, shake_x) {
             let col = if e.hit_flash > 0.0 {
@@ -909,7 +911,7 @@ pub fn draw_gameplay(canvas: &mut Canvas, state: &GameState, paused: bool) {
                 enemy_color(e.kind)
             };
 
-            if e.kind == EnemyKind::BossMarrowKing {
+            if e.kind.is_boss() {
                 // Multi-cell 8-bit boss sprite!
                 let lx = sx.saturating_sub(2).max(ARENA_ORIGIN_X);
                 if sy > ARENA_ORIGIN_Y {
@@ -1371,6 +1373,8 @@ fn enemy_color(kind: EnemyKind) -> Color {
         EnemyKind::Screamer => palette::ENEMY_SCREAMER,
         EnemyKind::NecroTurret => palette::ENEMY_TURRET,
         EnemyKind::BossMarrowKing => palette::ENEMY_BOSS,
+        EnemyKind::BossPyreJuggernaut => palette::ENEMY_BURNING,
+        EnemyKind::BossPlagueArchon => palette::ENEMY_BLOATER,
     }
 }
 
@@ -1382,6 +1386,8 @@ fn enemy_glyphs(kind: EnemyKind) -> (char, char) {
         EnemyKind::Screamer => ('w', 'W'),
         EnemyKind::NecroTurret => ('╬', '╬'),
         EnemyKind::BossMarrowKing => ('☠', '☠'),
+        EnemyKind::BossPyreJuggernaut => ('♨', '♨'),
+        EnemyKind::BossPlagueArchon => ('♛', '♛'),
     }
 }
 
@@ -1397,6 +1403,12 @@ fn powerup_visual(kind: PowerupKind) -> (char, Color) {
         PowerupKind::AstralOrbit => '◉',
         PowerupKind::VoidSiphon => '♥',
         PowerupKind::PrismMedkit => '+',
+        PowerupKind::BloodScythe => '⚔',
+        PowerupKind::SawVolley => '⚙',
+        PowerupKind::HellfireNapalm => '▲',
+        PowerupKind::EmberNova => '✸',
+        PowerupKind::SolarCrown => '☀',
+        PowerupKind::Dawnbreaker => '★',
     };
     (ch, col)
 }

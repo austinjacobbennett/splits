@@ -1,10 +1,13 @@
 //! Runtime entity state, dynamic lighting sources, and reactive environment features for SPLITS.
 
-use crate::domain::config::{class_spec, ARENA_HEIGHT, ARENA_WIDTH, BASE_PLAYER_LIGHT_RADIUS};
+use crate::domain::config::{
+    boss_for_wave, class_spec, powerup_spec, wave_spawn_count, ARENA_HEIGHT, ARENA_WIDTH,
+    BASE_PLAYER_LIGHT_RADIUS, MAX_PLAYER_LIGHT_RADIUS,
+};
 use crate::domain::profile::{DropLedger, RunSummary};
 use crate::domain::types::{
-    BiomeKind, ChallengeId, ClassId, EnemyKind, Loadout, PowerupKind, RainbowColor, Rng, Vec2,
-    WeaponId,
+    BiomeKind, ChallengeId, ClassId, EnemyKind, Loadout, PowerupKind, PowerupRarity, RainbowColor,
+    Rng, Vec2, WeaponId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,38 @@ pub struct LightSource {
     pub rgb: [u8; 3],
 }
 
+/// Persistent world-space crimson blood splatter decal left by blade slices & zombie kills.
+#[derive(Debug, Clone, Copy)]
+pub struct BloodDecal {
+    pub pos: Vec2,
+    pub radius: f32,
+    /// Visual shade variant (`0..=2`) for organic arterial splatters.
+    pub shade: u8,
+}
+
+/// Blazing ground fire pool ignited by Hellfire Napalm, Inferno Nova, Pyro kills, or Cinder Butcher.
+#[derive(Debug, Clone, Copy)]
+pub struct FirePatch {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub lifetime: f32,
+    pub max_lifetime: f32,
+    pub tick_timer: f32,
+    pub hurts_player: bool,
+}
+
+/// Randomly generated illustrated Powerup Card presented in the 3-card draft overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PowerupCard {
+    pub kind: PowerupKind,
+    pub rarity: PowerupRarity,
+    pub title: String,
+    pub power_line: String,
+    pub light_line: String,
+    pub bonus_tag: String,
+    pub scarcity_mult: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Player {
     pub pos: Vec2,
@@ -64,6 +99,9 @@ pub struct Player {
     pub fire_cooldown: f32,
     pub focus_active: bool,
     pub orbit_angle: f32,
+    pub blade_angle: f32,
+    pub saw_volley_timer: f32,
+    pub ember_nova_timer: f32,
     pub vamp_kill_counter: u32,
     /// Discrete stack count (0..=5) per powerup kind.
     pub powerups: [u8; PowerupKind::COUNT],
@@ -73,9 +111,9 @@ pub struct Player {
     pub light_radius: f32,
     /// Player lantern intensity multiplier (`~0.85` at start).
     pub light_intensity: f32,
-    /// Night-sight minimum shadow lift from Indigo powerups (`0.0..=0.35`).
+    /// Global shadow lift / night-sight from Indigo & Dawnbreaker relics (`0.0..=0.62`).
     pub night_sight: f32,
-    /// Temporary light surge from Violet kills/grazes or Prismatic Medkit.
+    /// Temporary light surge from Violet kills/grazes, Prismatic Medkit, or Dawnbreaker.
     pub light_surge_timer: f32,
     /// Active tint of the player's lantern (warm amber at start, shifts with rainbow pickups).
     pub lantern_rgb: [u8; 3],
@@ -100,6 +138,9 @@ impl Player {
             fire_cooldown: 0.15,
             focus_active: false,
             orbit_angle: 0.0,
+            blade_angle: 0.0,
+            saw_volley_timer: 1.5,
+            ember_nova_timer: 2.2,
             vamp_kill_counter: 0,
             powerups: [0u8; PowerupKind::COUNT],
             power_weights: [0.0; PowerupKind::COUNT],
@@ -111,7 +152,7 @@ impl Player {
             ammo_color_cursor: 0,
         };
         for &kind in &loadout.starter_powerups {
-            if kind != PowerupKind::PrismMedkit {
+            if kind.is_starter_eligible() {
                 player.add_powerup_stack(kind, 1.0);
             }
         }
@@ -122,7 +163,7 @@ impl Player {
         let idx = kind.index();
         if self.powerups[idx] < PowerupKind::MAX_STACK {
             self.powerups[idx] = self.powerups[idx].saturating_add(1);
-            self.power_weights[idx] += scarcity_mult.clamp(0.55, 2.0);
+            self.power_weights[idx] += scarcity_mult.clamp(0.55, 2.2);
         }
         if let Some(rc) = kind.rainbow_color() {
             // Blend lantern tint toward the newly collected rainbow hue.
@@ -132,35 +173,71 @@ impl Player {
                     .clamp(0.0, 255.0) as u8;
                 self.lantern_rgb[c] = blended;
             }
+        } else if kind == PowerupKind::Dawnbreaker {
+            // Warm golden-white dawn tint.
+            self.lantern_rgb = [255, 246, 210];
         }
         // Apply light-axis upgrades scaled by the drop's Master Sheet scarcity multiplier!
         match kind {
             PowerupKind::CrimsonPower => {
-                self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(15.5);
             }
             PowerupKind::SolarSplit => {
-                self.light_radius = (self.light_radius + 1.55 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 1.55 * scarcity_mult).min(16.5);
             }
             PowerupKind::ArcHaste => {
-                self.light_intensity = (self.light_intensity + 0.22 * scarcity_mult).min(1.85);
-                self.light_radius = (self.light_radius + 0.45 * scarcity_mult).min(14.5);
+                self.light_intensity = (self.light_intensity + 0.22 * scarcity_mult).min(2.10);
+                self.light_radius = (self.light_radius + 0.45 * scarcity_mult).min(15.5);
             }
             PowerupKind::VenomPierce => {
-                self.light_radius = (self.light_radius + 0.50 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 0.50 * scarcity_mult).min(15.5);
             }
             PowerupKind::GlacialBounce => {
-                self.light_radius = (self.light_radius + 1.15 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 1.15 * scarcity_mult).min(16.5);
             }
             PowerupKind::AstralOrbit => {
                 self.night_sight = (self.night_sight + 0.065 * scarcity_mult).min(0.32);
-                self.light_radius = (self.light_radius + 0.45 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 0.45 * scarcity_mult).min(15.5);
             }
             PowerupKind::VoidSiphon => {
                 self.light_surge_timer = self.light_surge_timer.max(3.5 * scarcity_mult);
-                self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(14.5);
+                self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(15.5);
             }
             PowerupKind::PrismMedkit => {
                 self.light_surge_timer = self.light_surge_timer.max(3.8);
+            }
+            PowerupKind::BloodScythe => {
+                self.light_radius = (self.light_radius + 0.55 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::SawVolley => {
+                self.light_radius = (self.light_radius + 0.70 * scarcity_mult).min(16.0);
+            }
+            PowerupKind::HellfireNapalm => {
+                self.light_radius = (self.light_radius + 0.90 * scarcity_mult).min(16.5);
+                self.light_intensity = (self.light_intensity + 0.10 * scarcity_mult).min(2.10);
+            }
+            PowerupKind::EmberNova => {
+                self.light_radius = (self.light_radius + 1.05 * scarcity_mult).min(17.0);
+                self.light_intensity = (self.light_intensity + 0.14 * scarcity_mult).min(2.10);
+            }
+            PowerupKind::SolarCrown => {
+                // VERY RARE LIGHT RELIC: Massively expands the player's light circle!
+                self.light_radius =
+                    (self.light_radius + 3.2 * scarcity_mult).min(MAX_PLAYER_LIGHT_RADIUS);
+                self.light_intensity = (self.light_intensity + 0.30 * scarcity_mult).min(2.35);
+                self.light_surge_timer = self.light_surge_timer.max(5.0);
+                self.lantern_rgb = [255, 232, 118];
+            }
+            PowerupKind::Dawnbreaker => {
+                // MYTHIC RARE LIGHT RELIC: Permanently brightens the entire 240x160 map!
+                self.night_sight = (self.night_sight + 0.14 * scarcity_mult).min(0.62);
+                self.light_radius =
+                    (self.light_radius + 2.0 * scarcity_mult).min(MAX_PLAYER_LIGHT_RADIUS);
+                self.light_intensity = (self.light_intensity + 0.25 * scarcity_mult).min(2.35);
+                self.light_surge_timer = self.light_surge_timer.max(6.0);
+                if self.shield < 3 {
+                    self.shield += 1;
+                }
             }
         }
     }
@@ -179,20 +256,26 @@ impl Player {
     #[must_use]
     pub fn effective_light_radius(&self) -> f32 {
         let surge = if self.light_surge_timer > 0.0 {
-            2.6 * (self.light_surge_timer / 3.5).clamp(0.25, 1.0)
+            3.0 * (self.light_surge_timer / 4.0).clamp(0.25, 1.0)
         } else {
             0.0
         };
-        (self.light_radius + surge).min(16.5)
+        (self.light_radius + surge).min(MAX_PLAYER_LIGHT_RADIUS + 2.5)
     }
 
     #[must_use]
     pub fn collected_colors(&self) -> Vec<RainbowColor> {
-        PowerupKind::STACKABLE
-            .iter()
-            .filter(|&&k| self.stack(k) > 0)
-            .filter_map(|&k| k.rainbow_color())
-            .collect()
+        let mut out = Vec::new();
+        for &k in &PowerupKind::ALL {
+            if self.stack(k) > 0 {
+                if let Some(rc) = k.rainbow_color() {
+                    if !out.contains(&rc) {
+                        out.push(rc);
+                    }
+                }
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -240,6 +323,33 @@ impl Player {
         }
         out
     }
+
+    /// Number of whirling Blood Scythes orbiting the player (`0` until `BloodScythe` is picked).
+    #[must_use]
+    pub fn blade_count(&self) -> usize {
+        let stacks = self.stack(PowerupKind::BloodScythe);
+        if stacks == 0 {
+            0
+        } else {
+            usize::from(stacks) + 1
+        }
+    }
+
+    /// World positions of whirling crimson scythe blades sweeping wider than orbital shields.
+    #[must_use]
+    pub fn blade_positions(&self) -> Vec<Vec2> {
+        let count = self.blade_count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let radius = 3.25 + 0.18 * self.power_weight(PowerupKind::BloodScythe).min(4.0);
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let angle = self.blade_angle + (i as f32) * (std::f32::consts::TAU / (count as f32));
+            out.push(self.pos + Vec2::from_angle(angle).scale(radius));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -256,6 +366,7 @@ pub struct Enemy {
     pub pattern_angle: f32,
     pub hit_flash: f32,
     pub burn_timer: f32,
+    pub bleed_timer: f32,
     pub chill_timer: f32,
     pub strafe_dir: f32,
     pub orbit_hit_cooldown: f32,
@@ -280,6 +391,7 @@ pub struct PlayerBullet {
     pub homing: f32,
     pub applies_burn: bool,
     pub applies_chill: bool,
+    pub is_blade: bool,
     pub chain_level: u8,
     pub lifetime: f32,
     pub is_spark: bool,
@@ -319,6 +431,8 @@ pub struct Pickup {
 pub enum ParticleKind {
     HitSpark,
     ZombieBurst,
+    BloodDrop,
+    BladeSlash,
     GrazeSpark,
     LightningArc,
     FlameEmber,
@@ -353,6 +467,8 @@ pub struct GameState {
     pub player: Player,
     pub biome: BiomeKind,
     pub env_features: Vec<EnvFeature>,
+    pub blood_decals: Vec<BloodDecal>,
+    pub fire_patches: Vec<FirePatch>,
     pub enemies: Vec<Enemy>,
     pub player_bullets: Vec<PlayerBullet>,
     pub enemy_bullets: Vec<EnemyBullet>,
@@ -366,6 +482,7 @@ pub struct GameState {
     pub wave: u32,
     pub wave_spawns_remaining: u32,
     pub wave_boss_pending: bool,
+    pub wave_boss_kind: Option<EnemyKind>,
     pub spawn_timer: f32,
     pub wave_banner_timer: f32,
     pub took_damage_this_wave: bool,
@@ -378,6 +495,10 @@ pub struct GameState {
     pub unlocked_this_run: Vec<ChallengeId>,
     pub known_completed_mask: u32,
     pub ledger_dirty: bool,
+    /// When `true` (GUI mode), picking up non-medkit powerups opens a 3-Card Draft overlay.
+    pub card_draft_enabled: bool,
+    /// Active 3 randomly generated powerup cards waiting for player selection.
+    pub pending_cards: Option<[PowerupCard; 3]>,
 }
 
 impl GameState {
@@ -402,6 +523,8 @@ impl GameState {
             player,
             biome: starting_biome,
             env_features: Vec::new(),
+            blood_decals: Vec::new(),
+            fire_patches: Vec::new(),
             enemies: Vec::new(),
             player_bullets: Vec::new(),
             enemy_bullets: Vec::new(),
@@ -417,6 +540,7 @@ impl GameState {
             wave: 1,
             wave_spawns_remaining: 0,
             wave_boss_pending: false,
+            wave_boss_kind: None,
             spawn_timer: 0.35,
             wave_banner_timer: 1.8,
             took_damage_this_wave: false,
@@ -429,6 +553,8 @@ impl GameState {
             unlocked_this_run: Vec::new(),
             known_completed_mask: already_completed_mask,
             ledger_dirty: false,
+            card_draft_enabled: false,
+            pending_cards: None,
         };
         state.configure_wave(1);
         state
@@ -459,11 +585,11 @@ impl GameState {
         self.populate_biome_features();
 
         self.took_damage_this_wave = false;
-        self.wave_banner_timer = 1.9;
-        let overdrive_bonus = if self.loadout.overdrive { 3 } else { 0 };
-        self.wave_spawns_remaining = 8 + wave * 4 + overdrive_bonus;
-        self.wave_boss_pending = wave.is_multiple_of(3);
-        self.spawn_timer = 0.45;
+        self.wave_banner_timer = 2.0;
+        self.wave_spawns_remaining = wave_spawn_count(wave, self.loadout.overdrive);
+        self.wave_boss_kind = boss_for_wave(wave);
+        self.wave_boss_pending = self.wave_boss_kind.is_some();
+        self.spawn_timer = 0.35;
     }
 
     /// Procedurally populates the expansive `240x160` world with 45 deterministic seed-driven landmarks.
@@ -550,10 +676,85 @@ impl GameState {
         }
     }
 
+    /// Returns the currently active boss (any of the 3 progressive boss archetypes).
     #[must_use]
     pub fn active_boss(&self) -> Option<&Enemy> {
-        self.enemies
+        self.enemies.iter().find(|e| e.kind.is_boss())
+    }
+
+    /// Generates a randomly flavored illustrated `PowerupCard` for `kind` using the live Drop Ledger.
+    #[must_use]
+    pub fn build_powerup_card(&mut self, kind: PowerupKind, base_mult: f32) -> PowerupCard {
+        let spec = powerup_spec(kind);
+        let prefixes: &[&str] = match spec.rarity {
+            PowerupRarity::MythicLight => &["MYTHIC", "CELESTIAL", "ETERNAL", "PRIMORDIAL"],
+            PowerupRarity::VeryRare => &["RADIANT", "BLINDING", "SOVEREIGN", "GOLDEN"],
+            PowerupRarity::Uncommon if kind.is_blade() => {
+                &["SERRATED", "BLOODIED", "RAZOR", "WICKED", "CRIMSON"]
+            }
+            PowerupRarity::Uncommon => &["BLAZING", "SCORCHING", "VOLCANIC", "PYRE", "SEARING"],
+            PowerupRarity::Common => &["PRISMATIC", "VIVID", "CHARGED", "LUMINOUS", "ARCANE"],
+        };
+        let prefix = prefixes[self.rng.gen_index(prefixes.len())];
+        let roll_variance = self.rng.range_f32(0.95, 1.18);
+        let mult = (base_mult * roll_variance).clamp(0.55, 2.20);
+        let next_lvl = (self.player.stack(kind) + 1).min(PowerupKind::MAX_STACK);
+        let bonus_tag = match kind {
+            PowerupKind::SolarCrown => format!("+3.2m LIGHT CIRCLE  •  {mult:.2}x"),
+            PowerupKind::Dawnbreaker => format!("BRIGHTENS ENTIRE MAP  •  {mult:.2}x"),
+            PowerupKind::BloodScythe => format!("LV.{next_lvl} BLADES + BLEED  •  {mult:.2}x"),
+            PowerupKind::SawVolley => format!("LV.{next_lvl} SAW BURST  •  {mult:.2}x"),
+            PowerupKind::HellfireNapalm => format!("LV.{next_lvl} FIRE POOLS  •  {mult:.2}x"),
+            PowerupKind::EmberNova => format!("LV.{next_lvl} FLAME NOVA  •  {mult:.2}x"),
+            PowerupKind::PrismMedkit => format!("INSTANT HEAL + FLASH  •  {mult:.2}x"),
+            _ => format!("LV.{next_lvl}  •  SCARCITY {mult:.2}x"),
+        };
+        PowerupCard {
+            kind,
+            rarity: spec.rarity,
+            title: format!("{prefix} {}", spec.name.to_uppercase()),
+            power_line: spec.power_summary.to_string(),
+            light_line: spec.light_summary.to_string(),
+            bonus_tag,
+            scarcity_mult: mult,
+        }
+    }
+
+    /// Builds a 3-card random draft anchored on the collected drop `trigger_kind`,
+    /// guaranteeing 3 distinct power types with rich variety (Blades, Fire, Rainbow, Rare Light).
+    pub fn generate_card_draft(
+        &mut self,
+        trigger_kind: PowerupKind,
+        trigger_mult: f32,
+    ) -> [PowerupCard; 3] {
+        let mut chosen = vec![trigger_kind];
+        let mut pool: Vec<PowerupKind> = PowerupKind::ALL
             .iter()
-            .find(|e| e.kind == EnemyKind::BossMarrowKing)
+            .copied()
+            .filter(|&k| k != trigger_kind && k != PowerupKind::PrismMedkit)
+            .collect();
+
+        while chosen.len() < 3 && !pool.is_empty() {
+            let total_w: u32 = pool.iter().map(|&k| powerup_spec(k).drop_weight).sum();
+            let mut roll = self.rng.gen_index(total_w.max(1) as usize) as u32;
+            let mut pick_idx = 0usize;
+            for (idx, &k) in pool.iter().enumerate() {
+                let w = powerup_spec(k).drop_weight;
+                if roll < w {
+                    pick_idx = idx;
+                    break;
+                }
+                roll -= w;
+            }
+            let picked = pool.swap_remove(pick_idx);
+            chosen.push(picked);
+        }
+
+        let c0 = self.build_powerup_card(chosen[0], trigger_mult);
+        let m1 = self.drop_ledger.multiplier_for(chosen[1]);
+        let c1 = self.build_powerup_card(chosen[1], m1);
+        let m2 = self.drop_ledger.multiplier_for(chosen[2]);
+        let c2 = self.build_powerup_card(chosen[2], m2);
+        [c0, c1, c2]
     }
 }
